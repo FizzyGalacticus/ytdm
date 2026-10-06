@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>ytdm Cookie Sync settings</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body class="page">
+    <main>
+        <h1><img src="icons/icon-48.png" alt="" width="28" height="28"> ytdm Cookie Sync</h1>
+        <p class="muted">Keeps the YouTube cookies on your ytdm server fresh by pushing this browser's cookies to it in the background.</p>
+
+        <div id="youtubeAccess" class="notice" hidden>
+            This extension needs access to youtube.com to read your cookies.
+            <button type="button" id="grantYouTubeBtn">Grant access</button>
+        </div>
+
+        <section>
+            <h2>Server</h2>
+            <label for="serverUrl">ytdm address</label>
+            <div class="row">
+                <input type="text" id="serverUrl" placeholder="http://192.168.1.10:8080" autocomplete="off" spellcheck="false">
+                <button type="button" id="discoverBtn">Discover</button>
+            </div>
+            <p class="muted">The address you open the ytdm web UI at. Discover scans your network for it.</p>
+
+            <details id="discoverOptions">
+                <summary>Discovery options</summary>
+                <div class="row">
+                    <label>Port <input type="number" id="discoverPort" min="1" max="65535" value="8080"></label>
+                    <label>Extra subnet <input type="text" id="discoverSubnet" placeholder="192.168.4" spellcheck="false"></label>
+                </div>
+                <p class="muted">Common home subnets are always scanned; add yours if it's something else (first three numbers of the address).</p>
+            </details>
+
+            <div id="discovery" hidden>
+                <div class="row">
+                    <progress id="discoverProgress" value="0" max="1"></progress>
+                    <button type="button" id="stopDiscoverBtn">Stop</button>
+                </div>
+                <p id="discoverStatus" class="muted"></p>
+                <ul id="discoverResults" class="results"></ul>
+            </div>
+        </section>
+
+        <section>
+            <h2>Sync</h2>
+            <label class="check"><input type="checkbox" id="enabled"> Sync cookies automatically</label>
+            <label for="intervalMinutes">Check for changed cookies every (minutes)</label>
+            <input type="number" id="intervalMinutes" min="1" step="1">
+            <p class="muted">Cookies are checked on this interval and about a minute after YouTube rotates your session, and only pushed when they changed.</p>
+        </section>
+
+        <div class="row actions">
+            <button type="button" id="saveBtn" class="primary">Save &amp; sync now</button>
+            <span id="saveStatus" class="muted"></span>
+        </div>
+
+        <section>
+            <h2>Last sync</h2>
+            <p id="lastSync" class="muted"></p>
+        </section>
+    </main>
+    <script src="common.js"></script>
+    <script src="options.js"></script>
+</body>
+</html>

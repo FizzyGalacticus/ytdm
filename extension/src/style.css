@@ -1,0 +1,167 @@
+:root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --fg: #1f1f1f;
+    --muted: #5f6368;
+    --border: #d0d4d9;
+    --accent: #d93025;
+    --accent-fg: #ffffff;
+    --notice-bg: #fef7e0;
+    --error: #c5221f;
+    font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #202124;
+        --fg: #e8eaed;
+        --muted: #9aa0a6;
+        --border: #3c4043;
+        --notice-bg: #3a2f0b;
+        --error: #f28b82;
+    }
+}
+
+body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+}
+
+body.page main {
+    max-width: 640px;
+    margin: 0 auto;
+    padding: 24px 16px 48px;
+}
+
+body.popup {
+    width: 320px;
+    padding: 12px 14px;
+}
+
+h1 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 1.35em;
+    margin: 0 0 8px;
+}
+
+body.popup h1 {
+    font-size: 1.1em;
+}
+
+h2 {
+    font-size: 1.05em;
+    margin: 24px 0 8px;
+}
+
+p {
+    margin: 6px 0;
+    overflow-wrap: anywhere;
+}
+
+label {
+    display: block;
+    margin: 8px 0 4px;
+}
+
+label.check {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+
+input[type="text"],
+input[type="number"] {
+    box-sizing: border-box;
+    padding: 6px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+}
+
+input[type="text"] {
+    flex: 1;
+    min-width: 0;
+}
+
+input[type="number"] {
+    width: 7em;
+}
+
+button {
+    padding: 6px 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+
+button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: var(--accent-fg);
+}
+
+button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+
+progress {
+    flex: 1;
+}
+
+details {
+    margin: 8px 0;
+}
+
+summary {
+    cursor: pointer;
+    color: var(--muted);
+}
+
+.row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.actions {
+    margin-top: 20px;
+}
+
+.muted {
+    color: var(--muted);
+}
+
+.error {
+    color: var(--error);
+}
+
+.notice {
+    padding: 10px 12px;
+    border-radius: 6px;
+    background: var(--notice-bg);
+}
+
+.results {
+    list-style: none;
+    padding: 0;
+    margin: 8px 0;
+}
+
+.results li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 0;
+    border-bottom: 1px solid var(--border);
+}

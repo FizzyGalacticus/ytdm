@@ -63,3 +63,6 @@ cookies.txt
 .vscode/launch.json
 .vscode/settings.json
 # Commit 2
+
+# Taskfile checksum cache
+.task/

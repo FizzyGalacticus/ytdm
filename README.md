@@ -14,7 +14,7 @@ Automated YouTube video downloader with channel monitoring, retention management
 - Download status indicator for individually tracked videos
 - Color-coded scoped logs with channel/video filtering
 - REST API for programmatic control
-- Cookie support for bypassing rate limits
+- Cookie support for bypassing rate limits, with a Firefox/Chrome extension that keeps them synced automatically
 - Automatic yt-dlp updates
 - Docker support with multi-stage builds
 - Concurrent downloads with configurable limits
@@ -133,7 +133,7 @@ How new channel videos are found:
 
 ## Cookie Support
 
-YouTube may require authentication to avoid rate limiting. Two options:
+YouTube may require authentication to avoid rate limiting. Three options:
 
 ### 1. Browser Cookies (Automatic)
 Select browser in the Configuration tab. Requires the browser to be running and logged into YouTube.
@@ -148,6 +148,32 @@ Example format:
 # Netscape HTTP Cookie File
 .youtube.com	TRUE	/	TRUE	1805237469	COOKIE_NAME	cookie_value
 ```
+
+### 3. Browser Extension Cookie Sync (Automatic, Recommended)
+
+The **ytdm Cookie Sync** extension runs in the background of your everyday browser and checks your YouTube cookies on a configurable interval (default every 30 minutes) and about a minute after YouTube rotates your session. It pushes them to ytdm only when they've changed since its last successful push, which it tracks with a stored hash. This keeps the cookies fresh, so you never have to re-export them by hand. It only pushes while you're signed in to YouTube, so signing out never wipes the cookies already on the server.
+
+Downloads (rebuilt on the rolling [`latest` release](https://github.com/FizzyGalacticus/ytdm/releases/tag/latest)):
+
+- **Firefox** (140+): [ytdm-cookie-sync-firefox.xpi](https://github.com/FizzyGalacticus/ytdm/releases/download/latest/ytdm-cookie-sync-firefox.xpi). This is signed by Mozilla as an unlisted (self-distributed) add-on. Open `about:addons`, click the gear icon, choose **Install Add-on From File...**, and pick the downloaded `.xpi`.
+- **Chrome / Chromium / Edge / Brave** (120+): [ytdm-cookie-sync-chrome.zip](https://github.com/FizzyGalacticus/ytdm/releases/download/latest/ytdm-cookie-sync-chrome.zip). Chrome only installs signed extensions from the Chrome Web Store, so this is loaded unpacked: unzip it somewhere permanent, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and pick the unzipped folder. To update, unzip the new version over it and click the reload icon on the extension.
+
+Setup:
+
+1. After install, the settings page opens and scans your network for ytdm. It tries `localhost`, hostnames like `ytdm.local`, and common home subnets on port 8080. Click **Use** next to your server, or type the address you open the web UI at (it's also shown under Configuration → Cookies in the web UI). If ytdm runs on a different port or an unusual subnet, set them under **Discovery options**.
+2. Approve the permission prompt for the server's address.
+3. That's it. The toolbar popup shows the last sync and has a **Sync now** button, and a red `!` badge means the last sync failed. The ytdm web UI shows when cookies were last updated and by whom.
+
+Notes:
+
+- `/api/cookies` has no authentication, and cookies travel over plain HTTP unless ytdm is behind TLS. Only point the extension at a ytdm instance on a network you trust.
+- If several people run the extension against the same server, the last push wins.
+- Because unchanged cookies aren't re-pushed, changes made on the server side won't be undone until your browser's cookies next change. That includes clearing cookies or yt-dlp writing its own copy back to `data/cookies.txt` after a download. Use **Sync now** in the popup to push immediately.
+- Cookies are read from the browser's default cookie store (not Firefox containers or private windows).
+
+Building it yourself: `task extension:build` writes unpacked builds and zips to `extension/dist/`, `task test:extension` runs its tests, and `task extension:run:firefox` / `task extension:run:chrome` open a throwaway browser profile with it loaded. For a temporary Firefox install, load `extension/dist/firefox/manifest.json` from `about:debugging`.
+
+Release signing: CI signs the Firefox build through [AMO](https://addons.mozilla.org/developers/addon/api/key/) when the `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` repository secrets are set, and only rebuilds the extensions on pushes that change `extension/`.
 
 ## Database
 
@@ -294,10 +320,13 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 - `POST /api/notifications/test` - Send a test notification. Body: `{"index": 0}` for a saved webhook, `{"webhook": {...}}` for unsaved settings, or empty for every saved webhook
 
 ### Cookies
-- `POST /api/cookies` - Save pasted cookies
+- `POST /api/cookies` - Save cookies: `{"cookie_text": "<netscape cookies>", "source": "Firefox extension"}` (`source` is optional and defaults to `web UI`)
 - `POST /api/cookies/clear` - Clear all cookies
 
 ### Status
+- `GET /api/status` - Service status (includes `cookies_updated_at` and `cookies_updated_by`)
+- `GET /api/ping` - Lightweight identity check (`{"app": "ytdm"}`, CORS open) used by the extension's server discovery
+
 - `GET /api/status` - Service status (`uptime`, `uptime_seconds`, `started_at`, cached `yt_dlp_version`, ...)
 - `GET /api/downloads` - Queued and running downloads with live progress (`phase` is `queued`, `downloading` or `processing`; `percent` is null while the size is unknown)
 - `GET /api/logs` - Recent logs
@@ -345,6 +374,17 @@ YTDM_TEST_POSTGRES_URL='postgres://user:pass@localhost:5432/ytdm_test?sslmode=di
 yt-dlp runs as a subprocess.
 
 **Dependencies:** keep third-party Go modules to an absolute minimum. Prefer the standard library, and add a module only when the alternative is reimplementing something substantial (a database driver, for example), choosing the option with the fewest transitive dependencies. Today the only direct dependencies are the two database drivers: `modernc.org/sqlite` (pure-Go SQLite) and `github.com/lib/pq` (pure-Go PostgreSQL, no dependencies of its own). Notifications, templating, and HTTP all use the standard library.
+
+Common workflows are in the [Taskfile](https://taskfile.dev) (`task --list` shows them all):
+
+```bash
+task check                  # fmt, vet, Go + extension tests, extension lint (what CI runs)
+task test:go -- -run TestConfig
+task run                    # build and run locally
+task extension:build        # build the browser extensions into extension/dist/
+task extension:run:firefox  # throwaway Firefox profile with the extension loaded
+task docker:up              # rebuild and start with docker compose
+```
 
 **Project structure:**
 - `main.go` - Entry point and lifecycle management

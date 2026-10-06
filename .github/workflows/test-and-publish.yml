@@ -120,12 +120,87 @@ jobs:
         path: dist/${{ matrix.archive_name }}
         if-no-files-found: error
 
+  build-extensions:
+    name: Build browser extensions
+    runs-on: ubuntu-latest
+    env:
+      AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+      AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Set up Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: '22'
+
+    - name: Test extension
+      run: node --test 'extension/test/*.test.js'
+
+    - name: Build extensions
+      env:
+        # AMO signs each version only once, so every build gets a fresh one.
+        VERSION: 1.0.${{ github.run_number }}
+      run: extension/build.sh
+
+    - name: Lint Firefox extension
+      run: npx --yes web-ext@8 lint --source-dir extension/dist/firefox --self-hosted
+
+    # Only re-sign and re-upload when the extension changed (or the release is missing it);
+    # otherwise the copies already on the rolling release stay in place.
+    - name: Check for extension changes
+      id: changes
+      if: github.event_name == 'push'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        BEFORE: ${{ github.event.before }}
+      run: |
+        if ! gh release view latest --json assets -q '.assets[].name' 2>/dev/null | grep -qx ytdm-cookie-sync-chrome.zip; then
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+        elif git diff --quiet "$BEFORE" "$GITHUB_SHA" -- extension/ 2>/dev/null; then
+          echo "changed=false" >> "$GITHUB_OUTPUT"
+        else
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Sign Firefox extension (unlisted)
+      if: steps.changes.outputs.changed == 'true' && env.AMO_JWT_ISSUER != ''
+      run: |
+        npx --yes web-ext@8 sign \
+          --source-dir extension/dist/firefox \
+          --artifacts-dir extension/dist/signed \
+          --channel unlisted \
+          --api-key "$AMO_JWT_ISSUER" \
+          --api-secret "$AMO_JWT_SECRET"
+
+    - name: Collect extension release assets
+      if: steps.changes.outputs.changed == 'true'
+      run: |
+        mkdir -p release-extensions
+        cp extension/dist/ytdm-cookie-sync-chrome.zip release-extensions/
+        if [ -n "$AMO_JWT_ISSUER" ]; then
+          cp extension/dist/signed/*.xpi release-extensions/ytdm-cookie-sync-firefox.xpi
+        else
+          echo "::warning::AMO_JWT_ISSUER/AMO_JWT_SECRET secrets are not set, so the Firefox extension was not signed or released"
+        fi
+
+    - name: Upload extension release assets
+      if: steps.changes.outputs.changed == 'true'
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-extensions
+        path: release-extensions/*
+        if-no-files-found: error
+
   publish-release:
     name: Publish latest GitHub release
     runs-on: ubuntu-latest
     needs:
     - publish-image
     - build-binaries
+    - build-extensions
     if: github.event_name == 'push'
     permissions:
       contents: write

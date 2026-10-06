@@ -337,6 +337,8 @@ const moveToChannel = async (videoID) => {
 };
 
 // Load status
+document.getElementById('extensionServerUrl').textContent = window.location.origin;
+
 async function loadStatus() {
     try {
         const response = await fetch(`${API_BASE}/status`);
@@ -354,6 +356,11 @@ async function loadStatus() {
                 ${data.data.database ? `<span class="ms-3"><strong>Database:</strong> ${escapeHtml(data.data.database === 'postgres' ? 'PostgreSQL' : 'SQLite')}</span>` : ''}
                 ${data.data.database_warning ? `<span class="badge bg-warning text-dark ms-3" title="${attr(data.data.database_warning)}"><i class="bi bi-exclamation-triangle me-1"></i>Database fallback</span>` : ''}
             `;
+            const cookiesUpdatedAt = data.data.cookies_updated_at;
+            const cookiesUpdatedBy = data.data.cookies_updated_by;
+            document.getElementById('cookiesLastUpdated').textContent = cookiesUpdatedAt
+                ? `${new Date(cookiesUpdatedAt).toLocaleString()}${cookiesUpdatedBy ? ` via ${cookiesUpdatedBy}` : ''}`
+                : 'never';
         }
     } catch (error) {
         document.getElementById('status').innerHTML = '<span class="badge bg-danger">Error</span>';
@@ -962,6 +969,7 @@ document.getElementById('saveCookiesBtn').addEventListener('click', async () => 
         if (data.success) {
             showToast('Cookies saved successfully!');
             document.getElementById('cookiesPaste').value = '';
+            loadStatus();
             loadConfig();
         } else {
             showToast(data.message || 'Failed to save cookies', true);
@@ -986,6 +994,7 @@ document.getElementById('clearCookiesBtn').addEventListener('click', async () =>
         if (data.success) {
             showToast('All cookies cleared!');
             document.getElementById('cookiesPaste').value = '';
+            loadStatus();
             loadConfig();
         } else {
             showToast(data.message || 'Failed to clear cookies', true);

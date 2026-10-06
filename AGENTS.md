@@ -35,6 +35,7 @@ Primary runtime artifacts:
 - `downloader.go`: `yt-dlp` interaction and download flow
 - `updater.go`: `yt-dlp` auto-update logic
 - `startup_cleanup.go`: startup reconciliation/cleanup
+- `extension/`: Firefox/Chrome cookie-sync extension (`src/`, per-browser manifests, `build.sh`, `test/`)
 - `*_test.go`: test coverage by domain
 
 ## Domain Rules To Preserve
@@ -119,6 +120,12 @@ go test -v -run TestConfig
 go test -v -run TestStorage
 go test -v -run TestDownloader
 
+# browser extension tests (vm-based fakes, no browser needed)
+node --test 'extension/test/*.test.js'
+
+# everything CI checks (Go fmt/vet/tests, extension tests, extension lint)
+task check
+
 # local run
 ./run-local.sh
 # or
@@ -153,8 +160,9 @@ docker build -t ytdm .
 
 Before finishing a change:
 
-1. `go test -v ./...` passes.
+1. `go test -v ./...` passes (or `task check`, which also covers the extension).
 2. Relevant targeted tests for touched area pass.
 3. API contract changes are reflected in tests and UI usage if applicable.
 4. Retention/pruning rules are still consistent across channel and single-video flows.
 5. Run `go fmt ./...` to ensure consistent formatting across all go files
+6. Extension changes: `node --test 'extension/test/*.test.js'` passes, and behavior changes to sync/discovery have tests

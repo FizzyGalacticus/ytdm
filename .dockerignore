@@ -35,3 +35,6 @@ Thumbs.db
 README.md
 LICENSE
 *.md
+
+# Browser extension (built and released separately)
+extension/

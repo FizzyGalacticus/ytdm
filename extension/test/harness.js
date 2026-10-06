@@ -1,0 +1,215 @@
+// Test harness: loads extension scripts into a fresh vm context with a fake browser API,
+// fake fetch, and (for the pages) a minimal fake DOM.
+
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const SRC_DIR = path.join(__dirname, '../src');
+const SERVER_URL = 'http://nas.local:8080';
+
+const SIGNED_IN_COOKIES = [
+    { domain: '.youtube.com', hostOnly: false, path: '/', secure: true, httpOnly: true, session: false, expirationDate: 1800000000.75, name: 'SID', value: 'sid-value' },
+    { domain: 'www.youtube.com', hostOnly: true, path: '/', secure: false, httpOnly: false, session: true, name: 'PREF', value: 'f6=40000000' },
+];
+
+const okResponse = () => ({ ok: true, status: 200, json: async () => ({ success: true }) });
+
+// Lets every pending promise chain run to completion.
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+const waitFor = async (condition) => {
+    for (let i = 0; i < 200; i++) {
+        if (condition()) {
+            return;
+        }
+        await settle();
+    }
+
+    throw new Error('waitFor timed out');
+};
+
+class FakeElement {
+    constructor(tagName, initial = {}) {
+        this.tagName = tagName;
+        this.children = [];
+        this.listeners = {};
+        this.hidden = false;
+        this.disabled = false;
+        this.checked = false;
+        this.value = '';
+        this.max = 0;
+        this.type = '';
+        this.textContent = '';
+        this.className = '';
+        Object.assign(this, initial);
+    }
+
+    addEventListener(type, listener) {
+        this.listeners[type] = listener;
+    }
+
+    append(...children) {
+        this.children.push(...children);
+    }
+
+    replaceChildren(...children) {
+        this.children = children;
+    }
+
+    // Returns whatever the listener returns, so tests can await async handlers.
+    click() {
+        return this.listeners.click?.();
+    }
+}
+
+const createDocument = (initialElements = {}) => {
+    const elements = {};
+    for (const [id, initial] of Object.entries(initialElements)) {
+        elements[id] = new FakeElement('div', initial);
+    }
+
+    return {
+        elements,
+        getElementById: (id) => (elements[id] ??= new FakeElement('div')),
+        createElement: (tagName) => new FakeElement(tagName),
+    };
+};
+
+const createFakeExt = ({ cookies, storage, hasServerAccess, hasYouTubeAccess, permissionGranted, getAllImpl }) => {
+    const listeners = {};
+    const calls = { alarmsCreated: [], alarmsCleared: [], permissionRequests: [], badgeTexts: [], openOptionsPage: 0 };
+    const event = (name) => ({
+        addListener: (listener) => {
+            listeners[name] = listener;
+        },
+    });
+
+    const ext = {
+        storage: {
+            local: {
+                get: async (keys) => {
+                    const result = {};
+                    if (typeof keys === 'string' || Array.isArray(keys)) {
+                        for (const key of [keys].flat()) {
+                            result[key] = storage[key];
+                        }
+
+                        return result;
+                    }
+
+                    for (const [key, fallback] of Object.entries(keys)) {
+                        result[key] = key in storage ? storage[key] : fallback;
+                    }
+
+                    return result;
+                },
+                set: async (values) => {
+                    Object.assign(storage, values);
+                },
+            },
+            onChanged: event('storage.onChanged'),
+        },
+        cookies: {
+            getAll: getAllImpl ?? (async () => cookies),
+            onChanged: event('cookies.onChanged'),
+        },
+        permissions: {
+            contains: async ({ origins }) => (origins[0] === '*://*.youtube.com/*' ? hasYouTubeAccess : hasServerAccess),
+            request: async (permissions) => {
+                // Copied out of the vm realm so deepStrictEqual compares it by value.
+                calls.permissionRequests.push(JSON.parse(JSON.stringify(permissions)));
+
+                return permissionGranted;
+            },
+        },
+        action: {
+            setBadgeText: async ({ text }) => {
+                calls.badgeTexts.push(text);
+            },
+            setBadgeBackgroundColor: async () => {},
+        },
+        alarms: {
+            create: async (name, info) => {
+                calls.alarmsCreated.push({ name, ...info });
+            },
+            clear: async (name) => {
+                calls.alarmsCleared.push(name);
+
+                return true;
+            },
+            onAlarm: event('alarms.onAlarm'),
+        },
+        runtime: {
+            onStartup: event('runtime.onStartup'),
+            onInstalled: event('runtime.onInstalled'),
+            openOptionsPage: async () => {
+                calls.openOptionsPage++;
+            },
+        },
+    };
+
+    return { ext, listeners, calls };
+};
+
+// scripts are file names under extension/src, run in order like <script> tags.
+const loadScripts = (scripts, options = {}) => {
+    const {
+        cookies = SIGNED_IN_COOKIES,
+        storage = {},
+        hasServerAccess = true,
+        hasYouTubeAccess = true,
+        permissionGranted = true,
+        getAllImpl,
+        fetchImpl,
+        userAgent = 'Mozilla/5.0 Firefox/140.0',
+        elements,
+    } = options;
+    const { ext, listeners, calls } = createFakeExt({ cookies, storage, hasServerAccess, hasYouTubeAccess, permissionGranted, getAllImpl });
+    calls.fetch = [];
+    calls.windowClosed = 0;
+    const document = createDocument(elements);
+
+    const context = vm.createContext({
+        browser: ext,
+        navigator: { userAgent },
+        document,
+        window: {
+            close: () => {
+                calls.windowClosed++;
+            },
+        },
+        crypto,
+        TextEncoder,
+        URL,
+        AbortController,
+        AbortSignal,
+        setTimeout,
+        clearTimeout,
+        console: { log: () => {}, error: () => {}, warn: () => {}, debug: () => {} },
+        // Rejects on abort like the real fetch, so a hanging fetchImpl can still be stopped.
+        fetch: async (url, init = {}) => {
+            calls.fetch.push({ url, method: init.method ?? 'GET', body: init.body ? JSON.parse(init.body) : undefined });
+            const { signal } = init;
+            signal?.throwIfAborted();
+            const response = (async () => (fetchImpl ? fetchImpl(url, init) : okResponse()))();
+            if (!signal) {
+                return response;
+            }
+
+            return Promise.race([
+                response,
+                new Promise((resolve, reject) => {
+                    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+                }),
+            ]);
+        },
+    });
+    for (const script of scripts) {
+        vm.runInContext(fs.readFileSync(path.join(SRC_DIR, script), 'utf8'), context, { filename: script });
+    }
+
+    return { run: (expression) => vm.runInContext(expression, context), storage, calls, listeners, elements: document.elements };
+};
+
+module.exports = { SERVER_URL, SIGNED_IN_COOKIES, FakeElement, loadScripts, okResponse, settle, waitFor };

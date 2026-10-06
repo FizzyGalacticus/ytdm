@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"ytdm/storage"
@@ -37,7 +38,14 @@ type APIServer struct {
 	storage *storage.Storage
 	server  *http.Server
 	logs    *LogBuffer
+
+	cookiesMu        sync.Mutex
+	cookiesUpdatedAt time.Time
+	cookiesUpdatedBy string
 }
+
+// cookiesSourceWebUI is recorded when a cookies POST doesn't name its source.
+const cookiesSourceWebUI = "web UI"
 
 // StartAPIServer starts the HTTP API server
 func StartAPIServer(ctx context.Context, config *Config, store *storage.Storage, logs *LogBuffer) {
@@ -47,36 +55,9 @@ func StartAPIServer(ctx context.Context, config *Config, store *storage.Storage,
 		logs:    logs,
 	}
 
-	mux := http.NewServeMux()
-
-	// API endpoints
-	mux.HandleFunc("/api/channels", api.handleChannels)
-	mux.HandleFunc("/api/channels/", api.handleChannelByID)
-	mux.HandleFunc("/api/videos/convert-to-channel", api.handleConvertToChannel)
-	mux.HandleFunc("/api/videos", api.handleVideos)
-	mux.HandleFunc("/api/videos/", api.handleVideoByID)
-	mux.HandleFunc("/api/config", api.handleConfig)
-	mux.HandleFunc("/api/cookies", api.handleCookies)
-	mux.HandleFunc("/api/cookies/clear", api.handleClearCookies)
-	mux.HandleFunc("/api/status", api.handleStatus)
-	mux.HandleFunc("/api/downloads", api.handleDownloads)
-	mux.HandleFunc("/health", api.handleHealth)
-	mux.HandleFunc("/api/logs", api.handleLogs)
-	mux.HandleFunc("/api/notifications/test", api.handleNotificationTest)
-	mux.HandleFunc("/api/database", api.handleDatabase)
-	mux.HandleFunc("/api/database/migrate", api.handleDatabaseMigrate)
-
-	// Static file server from embedded files
-	staticFS, err := fs.Sub(staticFiles, "static")
-	if err != nil {
-		log.Fatalf("Failed to load embedded static files: %v", err)
-	}
-	fs := http.FileServer(http.FS(staticFS))
-	mux.Handle("/", fs)
-
 	api.server = &http.Server{
 		Addr:    fmt.Sprintf(":%d", config.APIPort),
-		Handler: mux,
+		Handler: api.routes(),
 	}
 
 	// Start server in goroutine
@@ -98,6 +79,39 @@ func StartAPIServer(ctx context.Context, config *Config, store *storage.Storage,
 		log.Printf("API server shutdown error: %v", err)
 	}
 	log.Println("API server stopped")
+}
+
+// routes registers the API endpoints and the embedded web UI.
+func (api *APIServer) routes() http.Handler {
+	mux := http.NewServeMux()
+
+	// API endpoints
+	mux.HandleFunc("/api/channels", api.handleChannels)
+	mux.HandleFunc("/api/channels/", api.handleChannelByID)
+	mux.HandleFunc("/api/videos/convert-to-channel", api.handleConvertToChannel)
+	mux.HandleFunc("/api/videos", api.handleVideos)
+	mux.HandleFunc("/api/videos/", api.handleVideoByID)
+	mux.HandleFunc("/api/config", api.handleConfig)
+	mux.HandleFunc("/api/cookies", api.handleCookies)
+	mux.HandleFunc("/api/cookies/clear", api.handleClearCookies)
+	mux.HandleFunc("/api/status", api.handleStatus)
+	mux.HandleFunc("/api/downloads", api.handleDownloads)
+	mux.HandleFunc("/health", api.handleHealth)
+	mux.HandleFunc("/api/ping", api.handlePing)
+	mux.HandleFunc("/api/logs", api.handleLogs)
+	mux.HandleFunc("/api/notifications/test", api.handleNotificationTest)
+	mux.HandleFunc("/api/database", api.handleDatabase)
+	mux.HandleFunc("/api/database/migrate", api.handleDatabaseMigrate)
+
+	// Static file server from embedded files
+	staticFS, err := fs.Sub(staticFiles, "static")
+	if err != nil {
+		log.Fatalf("Failed to load embedded static files: %v", err)
+	}
+	fs := http.FileServer(http.FS(staticFS))
+	mux.Handle("/", fs)
+
+	return mux
 }
 
 // handleLogs returns recent in-memory log lines
@@ -1197,6 +1211,7 @@ func (api *APIServer) handleCookies(w http.ResponseWriter, r *http.Request) {
 
 	type cookieRequest struct {
 		CookieText string `json:"cookie_text"`
+		Source     string `json:"source"` // who pushed the cookies, e.g. "Firefox extension"
 	}
 
 	var req cookieRequest
@@ -1211,6 +1226,12 @@ func (api *APIServer) handleCookies(w http.ResponseWriter, r *http.Request) {
 		api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to save cookies: %v", err))
 		return
 	}
+
+	source := strings.TrimSpace(req.Source)
+	if source == "" {
+		source = cookiesSourceWebUI
+	}
+	api.recordCookiesUpdate(time.Now(), source)
 
 	// Update config to use the cookies file
 	api.config.Lock()
@@ -1251,7 +1272,58 @@ func (api *APIServer) handleClearCookies(w http.ResponseWriter, r *http.Request)
 		log.Printf("Warning: Failed to save config: %v", err)
 	}
 
+	api.recordCookiesUpdate(time.Time{}, "")
+
 	api.sendSuccess(w, map[string]string{"message": "Cookies cleared successfully"})
+}
+
+// recordCookiesUpdate remembers when and by whom the cookies file was last written, so the
+// UI can show whether a browser extension is keeping it fresh. A zero time clears it.
+func (api *APIServer) recordCookiesUpdate(at time.Time, source string) {
+	api.cookiesMu.Lock()
+	defer api.cookiesMu.Unlock()
+	api.cookiesUpdatedAt = at
+	api.cookiesUpdatedBy = source
+}
+
+// cookiesUpdate returns the last recorded cookies write. Before anything is pushed in this
+// process (e.g. right after a restart) it falls back to the cookies file's mtime with an
+// unknown source.
+func (api *APIServer) cookiesUpdate() (time.Time, string) {
+	api.cookiesMu.Lock()
+	at, source := api.cookiesUpdatedAt, api.cookiesUpdatedBy
+	api.cookiesMu.Unlock()
+	if !at.IsZero() {
+		return at, source
+	}
+
+	api.config.RLock()
+	cookiesFile := api.config.YtDlp.CookiesFile
+	api.config.RUnlock()
+	if cookiesFile == "" {
+		return time.Time{}, ""
+	}
+	info, err := os.Stat(cookiesFile)
+	if err != nil {
+		return time.Time{}, ""
+	}
+	return info.ModTime(), ""
+}
+
+// handlePing is a cheap identity endpoint the browser extension probes while scanning the
+// LAN for a ytdm server. CORS is open so the probe works before the extension has been
+// granted access to the host.
+func (api *APIServer) handlePing(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	if r.Method != http.MethodGet {
+		api.sendError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+
+	api.sendSuccess(w, map[string]string{
+		"app":              "ytdm",
+		"app_commit_short": getShortAppCommit(),
+	})
 }
 
 // handleStatus returns the current status
@@ -1279,6 +1351,14 @@ func (api *APIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 	if w := dbManager.get().Warning; w != "" {
 		status["database_warning"] = w
 	}
+
+	cookiesAt, cookiesBy := api.cookiesUpdate()
+	status["cookies_updated_at"] = ""
+	if !cookiesAt.IsZero() {
+		status["cookies_updated_at"] = cookiesAt.Format(time.RFC3339)
+	}
+	status["cookies_updated_by"] = cookiesBy
+
 	api.sendSuccess(w, status)
 }
 

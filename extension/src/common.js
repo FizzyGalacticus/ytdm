@@ -1,0 +1,165 @@
+// Shared by the background script, popup, and options page. Loaded as a classic script so
+// the same file works in Firefox's event page, Chrome's service worker (importScripts), and
+// plain extension pages.
+
+const ext = globalThis.browser ?? globalThis.chrome;
+
+const SYNC_ALARM = 'ytdm-sync';
+const SYNC_SOON_ALARM = 'ytdm-sync-soon';
+const MIN_INTERVAL_MINUTES = 1;
+const DEFAULT_SETTINGS = { serverUrl: '', intervalMinutes: 30, enabled: true };
+const YOUTUBE_ORIGINS = ['*://*.youtube.com/*'];
+const SOURCE = `${globalThis.navigator?.userAgent.includes('Firefox') ? 'Firefox' : 'Chrome'} extension`;
+
+// Cookies YouTube only sets for a signed-in session. Their presence gates a push (so signing
+// out never wipes working cookies on the server) and their rotation triggers an early push.
+const AUTH_COOKIE_NAMES = [
+    'SID',
+    'HSID',
+    'SSID',
+    'APISID',
+    'SAPISID',
+    'LOGIN_INFO',
+    '__Secure-1PSID',
+    '__Secure-3PSID',
+    '__Secure-1PAPISID',
+    '__Secure-3PAPISID',
+    '__Secure-1PSIDTS',
+    '__Secure-3PSIDTS',
+];
+
+const getSettings = () => ext.storage.local.get(DEFAULT_SETTINGS);
+
+// Accepts "nas.local:8080", "http://10.0.0.5:8080/some/page", etc. and returns the bare origin.
+const normalizeServerUrl = (input) => {
+    const trimmed = input.trim();
+    const url = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`);
+    if (!['http:', 'https:'].includes(url.protocol)) {
+        throw new Error(`Unsupported protocol ${url.protocol}`);
+    }
+
+    return url.origin;
+};
+
+// Match patterns can't carry a port, so this grants every port on the server's host.
+const serverOriginPattern = (serverUrl) => {
+    const { protocol, hostname } = new URL(serverUrl);
+
+    return `${protocol}//${hostname}/*`;
+};
+
+const toNetscape = (cookies) => {
+    let text = '# Netscape HTTP Cookie File\n# Synced by the ytdm Cookie Sync extension\n\n';
+    for (const cookie of cookies) {
+        // yt-dlp rejects a line whose subdomain flag disagrees with the domain's leading dot.
+        const domain = cookie.hostOnly || cookie.domain.startsWith('.') ? cookie.domain : `.${cookie.domain}`;
+        const expiry = cookie.session ? 0 : Math.trunc(cookie.expirationDate);
+
+        text += `${cookie.httpOnly ? '#HttpOnly_' : ''}${domain}\t${domain.startsWith('.') ? 'TRUE' : 'FALSE'}\t${cookie.path}\t${cookie.secure ? 'TRUE' : 'FALSE'}\t${expiry}\t${cookie.name}\t${cookie.value}\n`;
+    }
+
+    return text;
+};
+
+const getYouTubeCookies = async () => {
+    try {
+        return await ext.cookies.getAll({ domain: 'youtube.com' });
+    } catch (err) {
+        // Firefox with first-party isolation refuses getAll without firstPartyDomain (null
+        // means any). Chrome rejects the unknown key, so it's only sent on this retry.
+        if (!String(err?.message).includes('firstPartyDomain')) {
+            throw err;
+        }
+
+        return ext.cookies.getAll({ domain: 'youtube.com', firstPartyDomain: null });
+    }
+};
+
+const sha256 = async (text) => {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    let hex = '';
+    for (const byte of new Uint8Array(digest)) {
+        hex += byte.toString(16).padStart(2, '0');
+    }
+
+    return hex;
+};
+
+const recordSync = async (ok, message) => {
+    const lastSync = { at: Date.now(), ok, message };
+    await Promise.all([
+        ext.storage.local.set({ lastSync }),
+        ext.action.setBadgeText({ text: ok ? '' : '!' }),
+        ext.action.setBadgeBackgroundColor({ color: '#d93025' }),
+    ]);
+
+    return lastSync;
+};
+
+const pushCookies = async (serverUrl, cookieText) => {
+    let response;
+    try {
+        response = await fetch(`${serverUrl}/api/cookies`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ cookie_text: cookieText, source: SOURCE }),
+        });
+    } catch (err) {
+        throw new Error(`Could not reach ${serverUrl}`, { cause: err });
+    }
+
+    const data = await response.json();
+    if (!response.ok || !data.success) {
+        throw new Error(`Server rejected the cookies: ${data.message || `HTTP ${response.status}`}`);
+    }
+};
+
+// Never rejects: the outcome is stored as lastSync (and returned) for the popup/options page.
+// Automatic syncs only push when the cookies differ from the last successful push; the hash
+// covers the server URL too, so pointing at a new server counts as a change. force is for
+// the "Sync now" buttons, e.g. to restore cookies someone cleared on the server.
+const syncCookies = async ({ force = false } = {}) => {
+    try {
+        const { serverUrl } = await getSettings();
+        if (!serverUrl) {
+            return recordSync(false, 'No ytdm server configured');
+        }
+
+        const [hasServerAccess, cookies] = await Promise.all([
+            ext.permissions.contains({ origins: [serverOriginPattern(serverUrl)] }),
+            getYouTubeCookies(),
+        ]);
+        if (!hasServerAccess) {
+            return recordSync(false, `Access to ${serverUrl} hasn't been granted; save the server again in settings`);
+        }
+        if (!cookies.some((cookie) => AUTH_COOKIE_NAMES.includes(cookie.name))) {
+            return recordSync(false, 'Not signed in to YouTube; left the server cookies alone');
+        }
+
+        const cookieText = toNetscape(cookies);
+        const [hash, { lastPushedHash, lastPushedAt }] = await Promise.all([
+            sha256(`${serverUrl}\n${cookieText}`),
+            ext.storage.local.get(['lastPushedHash', 'lastPushedAt']),
+        ]);
+        if (!force && hash === lastPushedHash) {
+            return recordSync(true, `Cookies unchanged since the last push (${new Date(lastPushedAt).toLocaleString()})`);
+        }
+
+        await pushCookies(serverUrl, cookieText);
+        await ext.storage.local.set({ lastPushedHash: hash, lastPushedAt: Date.now() });
+
+        return recordSync(true, `Pushed ${cookies.length} cookies to ${serverUrl}`);
+    } catch (err) {
+        console.error('ytdm cookie sync failed', err);
+
+        return recordSync(false, err.message);
+    }
+};
+
+const describeSync = (lastSync) => {
+    if (!lastSync) {
+        return 'Not synced yet';
+    }
+
+    return `${lastSync.ok ? 'OK' : 'Failed'} · ${new Date(lastSync.at).toLocaleString()} · ${lastSync.message}`;
+};

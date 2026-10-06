@@ -1,0 +1,98 @@
+# https://taskfile.dev -- run `task --list` to see everything.
+version: '3'
+
+vars:
+  WEB_EXT: npx --yes web-ext@8
+  FIREFOX_BUILD: extension/dist/firefox
+  CHROME_BUILD: extension/dist/chrome
+
+tasks:
+  default:
+    cmds:
+      - task --list
+    silent: true
+
+  build:
+    desc: Build the ytdm binary
+    cmds:
+      - go build -o ytdm .
+
+  run:
+    desc: Build and run ytdm locally
+    deps: [build]
+    cmds:
+      - mkdir -p data downloads
+      - ./ytdm
+
+  fmt:
+    desc: Format all Go code
+    cmds:
+      - go fmt ./...
+
+  vet:
+    desc: Run go vet
+    cmds:
+      - go vet ./...
+
+  test:
+    desc: Run the Go and extension test suites
+    cmds:
+      - task: test:go
+      - task: test:extension
+
+  test:go:
+    desc: Run the Go tests (pass a filter with `task test:go -- -run TestConfig`)
+    cmds:
+      - go test ./... {{.CLI_ARGS}}
+
+  test:extension:
+    desc: Run the browser extension tests
+    cmds:
+      - node --test 'extension/test/*.test.js'
+
+  coverage:
+    desc: Run the Go tests with coverage and open the HTML report
+    cmds:
+      - go test -coverprofile=coverage.out ./...
+      - go tool cover -html=coverage.out
+
+  check:
+    desc: Everything CI checks (format, vet, tests, extension lint)
+    cmds:
+      - task: fmt
+      - task: vet
+      - task: test
+      - task: extension:lint
+
+  extension:build:
+    desc: Build the Firefox and Chrome extensions into extension/dist/ (VERSION=x.y.z overrides the version)
+    cmds:
+      - extension/build.sh
+
+  extension:lint:
+    desc: Lint the Firefox extension build with web-ext
+    deps: [extension:build]
+    cmds:
+      - '{{.WEB_EXT}} lint --source-dir {{.FIREFOX_BUILD}} --self-hosted'
+
+  extension:run:firefox:
+    desc: Launch a throwaway Firefox profile with the extension installed
+    deps: [extension:build]
+    cmds:
+      - '{{.WEB_EXT}} run --source-dir {{.FIREFOX_BUILD}} --start-url https://www.youtube.com'
+
+  extension:run:chrome:
+    desc: Launch a throwaway Chrome/Chromium profile with the extension installed
+    deps: [extension:build]
+    cmds:
+      - '{{.WEB_EXT}} run --target chromium --source-dir {{.CHROME_BUILD}} --start-url https://www.youtube.com'
+
+  docker:build:
+    desc: Rebuild the Docker image with docker compose
+    cmds:
+      - docker compose build
+
+  docker:up:
+    desc: Rebuild and start ytdm with docker compose
+    cmds:
+      - docker compose up -d --build
