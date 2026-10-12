@@ -34,6 +34,7 @@ const referencedFiles = (browser) => {
         manifest.action.default_popup,
         manifest.options_ui.page,
         ...(manifest.background.scripts ?? [manifest.background.service_worker]),
+        ...manifest.content_scripts.flatMap(({ js, css }) => [...js, ...css]),
     ];
     for (const page of [manifest.action.default_popup, manifest.options_ui.page]) {
         const html = fs.readFileSync(path.join(distDir, browser, page), 'utf8');
@@ -81,8 +82,17 @@ test('both browsers ask for the same permissions', () => {
     const firefox = readManifest('firefox');
     const chrome = readManifest('chrome');
 
-    for (const key of ['permissions', 'host_permissions', 'optional_host_permissions']) {
+    for (const key of ['permissions', 'host_permissions', 'optional_host_permissions', 'content_scripts']) {
         assert.deepEqual(firefox[key], chrome[key], key);
     }
     assert.deepEqual(firefox.host_permissions, ['*://*.youtube.com/*']);
+});
+
+test('the YouTube page script loads the shared code first and stays within the granted host', () => {
+    for (const browser of ['firefox', 'chrome']) {
+        const [contentScript] = readManifest(browser).content_scripts;
+
+        assert.deepEqual(contentScript.js, ['common.js', 'youtube.js']);
+        assert.deepEqual(contentScript.matches, ['https://www.youtube.com/*']);
+    }
 });

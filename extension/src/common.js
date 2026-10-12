@@ -7,7 +7,7 @@ const ext = globalThis.browser ?? globalThis.chrome;
 const SYNC_ALARM = 'ytdm-sync';
 const SYNC_SOON_ALARM = 'ytdm-sync-soon';
 const MIN_INTERVAL_MINUTES = 1;
-const DEFAULT_SETTINGS = { serverUrl: '', intervalMinutes: 30, enabled: true };
+const DEFAULT_SETTINGS = { serverUrl: '', intervalMinutes: 30, enabled: true, showYouTubeButton: true };
 const YOUTUBE_ORIGINS = ['*://*.youtube.com/*'];
 const SOURCE = `${globalThis.navigator?.userAgent.includes('Firefox') ? 'Firefox' : 'Chrome'} extension`;
 
@@ -27,6 +27,31 @@ const AUTH_COOKIE_NAMES = [
     '__Secure-1PSIDTS',
     '__Secure-3PSIDTS',
 ];
+
+const VIDEO_ID_PATTERN = /^[\w-]{11}$/;
+
+// Pulls the video ID out of a watch, Shorts, or youtu.be link (relative links resolve
+// against youtube.com, as they do on its pages). Null for anything else.
+const videoIdFromUrl = (value) => {
+    let url;
+    try {
+        url = new URL(value, 'https://www.youtube.com');
+    } catch (err) {
+        console.debug(`ytdm: not a URL: ${value}`, err.message);
+
+        return null;
+    }
+
+    const host = url.hostname.replace(/^(www|m)\./, '');
+    let videoId = null;
+    if (host === 'youtu.be') {
+        videoId = url.pathname.slice(1);
+    } else if (host === 'youtube.com') {
+        videoId = url.pathname === '/watch' ? url.searchParams.get('v') : url.pathname.match(/^\/shorts\/([^/]+)/)?.[1];
+    }
+
+    return videoId && VIDEO_ID_PATTERN.test(videoId) ? videoId : null;
+};
 
 const getSettings = () => ext.storage.local.get(DEFAULT_SETTINGS);
 
@@ -153,6 +178,49 @@ const syncCookies = async ({ force = false } = {}) => {
         console.error('ytdm cookie sync failed', err);
 
         return recordSync(false, err.message);
+    }
+};
+
+// Asks ytdm to download one video as an individual video (ytdm files it under the channel
+// instead if that channel is already tracked). Never rejects; resolves to
+// { ok, alreadyTracked, message } for the YouTube page button.
+const addVideo = async (videoId) => {
+    try {
+        if (!VIDEO_ID_PATTERN.test(videoId)) {
+            throw new Error(`"${videoId}" isn't a YouTube video ID`);
+        }
+
+        const { serverUrl } = await getSettings();
+        if (!serverUrl) {
+            throw new Error('No ytdm server configured; set one in the extension settings');
+        }
+        if (!(await ext.permissions.contains({ origins: [serverOriginPattern(serverUrl)] }))) {
+            throw new Error(`Access to ${serverUrl} hasn't been granted; save the server again in settings`);
+        }
+
+        let response;
+        try {
+            response = await fetch(`${serverUrl}/api/videos`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url: `https://www.youtube.com/watch?v=${videoId}` }),
+            });
+        } catch (err) {
+            throw new Error(`Could not reach ${serverUrl}`, { cause: err });
+        }
+
+        const data = await response.json();
+        if (!response.ok || !data.success) {
+            throw new Error(`ytdm couldn't add the video: ${data.message || `HTTP ${response.status}`}`);
+        }
+
+        const { already_tracked: alreadyTracked = false, message, title } = data.data;
+
+        return { ok: true, alreadyTracked, message: message || `Added "${title}"` };
+    } catch (err) {
+        console.error(`ytdm: failed to add video ${videoId}`, err);
+
+        return { ok: false, alreadyTracked: false, message: err.message };
     }
 };
 

@@ -197,3 +197,12 @@ test('save falls back to the default interval when it is blank or invalid', asyn
         assert.equal(elements.intervalMinutes.value, 30);
     }
 });
+
+test('shows and saves the YouTube button setting', async () => {
+    const { elements, storage } = await loadOptions({ storage: { serverUrl: SERVER_URL, showYouTubeButton: false } });
+    assert.equal(elements.showYouTubeButton.checked, false);
+
+    elements.showYouTubeButton.checked = true;
+    await elements.saveBtn.click();
+    assert.equal(storage.showYouTubeButton, true);
+});

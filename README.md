@@ -164,6 +164,14 @@ Setup:
 2. Approve the permission prompt for the server's address.
 3. That's it. The toolbar popup shows the last sync and has a **Sync now** button, and a red `!` badge means the last sync failed. The ytdm web UI shows when cookies were last updated and by whom.
 
+**Adding videos from YouTube:** the extension also lets you add videos to ytdm with one click. A video is added to ytdm's individual videos, or filed under its channel if you already track that channel. Adding a video ytdm already has is harmless and just shows **Already in ytdm**.
+
+- **From feeds, search, channel pages, and the sidebar:** hover a video thumbnail and click the **+** in its top-left corner. The video isn't opened; the **+** turns into a check mark (or `!` with the reason on hover, if it failed).
+- **On a video's page:** click **Add to ytdm** next to **Subscribe** (on Shorts, or if YouTube's layout changes, it floats in the bottom-left corner).
+- **Right-click:** choose **Add to ytdm** on any video link on YouTube, or **Add this video to ytdm** on a video page. This works even if YouTube changes its layout and the buttons stop appearing, and the result shows as a short notice at the bottom of the page.
+
+The buttons can be turned off in the extension settings; the right-click menu is always available.
+
 Notes:
 
 - `/api/cookies` has no authentication, and cookies travel over plain HTTP unless ytdm is behind TLS. Only point the extension at a ytdm instance on a network you trust.
@@ -302,7 +310,7 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 
 ### Videos
 - `GET /api/videos` - List all videos
-- `POST /api/videos` - Add a video
+- `POST /api/videos` - Add a video (re-adding one that's already tracked is a no-op that returns `"already_tracked": true`)
 - `DELETE /api/videos/{id}` - Remove a video
 
 - `PUT /api/channels/{id}` - Update channel settings, including `disable_notifications`
@@ -439,6 +447,7 @@ docker build -t ytdm:latest --no-cache .
   }
   ```
   - `added_date` is set automatically when omitted.
+  - Re-adding a video that's already tracked (individually, or downloaded/pruned under a tracked channel) changes nothing and returns `"already_tracked": true` with a message.
 - `DELETE /api/videos/{id}` - Remove a video
 
 ### Configuration

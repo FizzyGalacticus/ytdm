@@ -15,8 +15,13 @@ const SIGNED_IN_COOKIES = [
 
 const okResponse = () => ({ ok: true, status: 200, json: async () => ({ success: true }) });
 
-// Lets every pending promise chain run to completion.
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+// Lets pending promise chains run to completion, including work they queue on a timer or
+// animation frame (requestAnimationFrame is a 0ms timer here).
+const settle = async () => {
+    for (let i = 0; i < 3; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+    }
+};
 
 const waitFor = async (condition) => {
     for (let i = 0; i < 200; i++) {
@@ -29,11 +34,40 @@ const waitFor = async (condition) => {
     throw new Error('waitFor timed out');
 };
 
+const createEvent = () => ({
+    defaultPrevented: false,
+    propagationStopped: false,
+    preventDefault() {
+        this.defaultPrevented = true;
+    },
+    stopPropagation() {
+        this.propagationStopped = true;
+    },
+});
+
 class FakeElement {
     constructor(tagName, initial = {}) {
         this.tagName = tagName;
         this.children = [];
         this.listeners = {};
+        this.parentElement = null;
+        this.dataset = {};
+        this.classes = new Set();
+        this.classList = {
+            toggle: (name, force) => {
+                const add = force ?? !this.classes.has(name);
+                if (add) {
+                    this.classes.add(name);
+                } else {
+                    this.classes.delete(name);
+                }
+
+                return add;
+            },
+            contains: (name) => this.classes.has(name),
+        };
+        this.id = '';
+        this.title = '';
         this.hidden = false;
         this.disabled = false;
         this.checked = false;
@@ -50,35 +84,95 @@ class FakeElement {
     }
 
     append(...children) {
-        this.children.push(...children);
+        for (const child of children) {
+            child.remove?.();
+            child.parentElement = this;
+            this.children.push(child);
+        }
     }
 
     replaceChildren(...children) {
-        this.children = children;
+        this.children = [];
+        this.append(...children);
     }
 
-    // Returns whatever the listener returns, so tests can await async handlers.
-    click() {
-        return this.listeners.click?.();
+    remove() {
+        if (!this.parentElement) {
+            return;
+        }
+
+        this.parentElement.children = this.parentElement.children.filter((child) => child !== this);
+        this.parentElement = null;
+    }
+
+    // Returns whatever the listener returns, so tests can await async handlers. Pass an
+    // event to inspect what the handler did with it.
+    click(event = createEvent()) {
+        return this.listeners.click?.(event);
+    }
+
+    // Supports tag-name selectors only (e.g. 'img'), searching descendants depth-first.
+    querySelector(tagName) {
+        for (const child of this.children) {
+            if (child.tagName === tagName) {
+                return child;
+            }
+
+            const match = child.querySelector?.(tagName);
+            if (match) {
+                return match;
+            }
+        }
+
+        return null;
     }
 }
 
+// selectors maps a CSS selector to what querySelector/querySelectorAll return for it (a
+// function is called on each query), so tests can stand in for YouTube's markup.
 const createDocument = (initialElements = {}) => {
     const elements = {};
     for (const [id, initial] of Object.entries(initialElements)) {
         elements[id] = new FakeElement('div', initial);
     }
+    const listeners = {};
 
     return {
         elements,
+        listeners,
+        selectors: {},
+        body: new FakeElement('body'),
         getElementById: (id) => (elements[id] ??= new FakeElement('div')),
+        querySelector(selector) {
+            const match = this.selectors[selector];
+
+            return (typeof match === 'function' ? match() : match) ?? null;
+        },
+        querySelectorAll(selector) {
+            const match = this.selectors[selector];
+
+            return (typeof match === 'function' ? match() : match) ?? [];
+        },
         createElement: (tagName) => new FakeElement(tagName),
+        addEventListener: (type, listener) => {
+            listeners[type] = listener;
+        },
     };
 };
 
-const createFakeExt = ({ cookies, storage, hasServerAccess, hasYouTubeAccess, permissionGranted, getAllImpl }) => {
+const createFakeExt = ({ cookies, storage, hasServerAccess, hasYouTubeAccess, permissionGranted, getAllImpl, sendMessageImpl, tabMessageImpl }) => {
     const listeners = {};
-    const calls = { alarmsCreated: [], alarmsCleared: [], permissionRequests: [], badgeTexts: [], openOptionsPage: 0 };
+    const calls = {
+        alarmsCreated: [],
+        alarmsCleared: [],
+        permissionRequests: [],
+        badgeTexts: [],
+        messages: [],
+        menusCreated: [],
+        menusRemovedAll: 0,
+        tabMessages: [],
+        openOptionsPage: 0,
+    };
     const event = (name) => ({
         addListener: (listener) => {
             listeners[name] = listener;
@@ -140,7 +234,33 @@ const createFakeExt = ({ cookies, storage, hasServerAccess, hasYouTubeAccess, pe
             },
             onAlarm: event('alarms.onAlarm'),
         },
+        contextMenus: {
+            removeAll: async () => {
+                calls.menusRemovedAll++;
+                calls.menusCreated.length = 0;
+            },
+            create: (properties) => {
+                calls.menusCreated.push(JSON.parse(JSON.stringify(properties)));
+
+                return properties.id;
+            },
+            onClicked: event('contextMenus.onClicked'),
+        },
+        tabs: {
+            sendMessage: async (tabId, message) => {
+                calls.tabMessages.push({ tabId, message: JSON.parse(JSON.stringify(message)) });
+                if (tabMessageImpl) {
+                    return tabMessageImpl(tabId, message);
+                }
+            },
+        },
         runtime: {
+            onMessage: event('runtime.onMessage'),
+            sendMessage: async (message) => {
+                calls.messages.push(JSON.parse(JSON.stringify(message)));
+
+                return sendMessageImpl ? sendMessageImpl(message) : { ok: true, alreadyTracked: false, message: 'Added "A video"' };
+            },
             onStartup: event('runtime.onStartup'),
             onInstalled: event('runtime.onInstalled'),
             openOptionsPage: async () => {
@@ -161,27 +281,54 @@ const loadScripts = (scripts, options = {}) => {
         hasYouTubeAccess = true,
         permissionGranted = true,
         getAllImpl,
+        sendMessageImpl,
+        tabMessageImpl,
         fetchImpl,
         userAgent = 'Mozilla/5.0 Firefox/140.0',
         elements,
+        location = { href: 'https://www.youtube.com/', pathname: '/', search: '' },
     } = options;
-    const { ext, listeners, calls } = createFakeExt({ cookies, storage, hasServerAccess, hasYouTubeAccess, permissionGranted, getAllImpl });
+    const { ext, listeners, calls } = createFakeExt({
+        cookies,
+        storage,
+        hasServerAccess,
+        hasYouTubeAccess,
+        permissionGranted,
+        getAllImpl,
+        sendMessageImpl,
+        tabMessageImpl,
+    });
     calls.fetch = [];
     calls.windowClosed = 0;
     const document = createDocument(elements);
+    const mutationObservers = [];
 
     const context = vm.createContext({
         browser: ext,
         navigator: { userAgent },
         document,
         window: {
+            location,
             close: () => {
                 calls.windowClosed++;
             },
         },
+        MutationObserver: class {
+            constructor(callback) {
+                this.callback = callback;
+                mutationObservers.push(this);
+            }
+
+            observe(target, options) {
+                this.target = target;
+                this.options = options;
+            }
+        },
+        requestAnimationFrame: (callback) => setTimeout(callback, 0),
         crypto,
         TextEncoder,
         URL,
+        URLSearchParams,
         AbortController,
         AbortSignal,
         setTimeout,
@@ -209,7 +356,7 @@ const loadScripts = (scripts, options = {}) => {
         vm.runInContext(fs.readFileSync(path.join(SRC_DIR, script), 'utf8'), context, { filename: script });
     }
 
-    return { run: (expression) => vm.runInContext(expression, context), storage, calls, listeners, elements: document.elements };
+    return { run: (expression) => vm.runInContext(expression, context), storage, calls, listeners, document, location, mutationObservers, elements: document.elements };
 };
 
 module.exports = { SERVER_URL, SIGNED_IN_COOKIES, FakeElement, loadScripts, okResponse, settle, waitFor };

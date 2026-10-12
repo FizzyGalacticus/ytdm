@@ -1,0 +1,128 @@
+/* "Add to ytdm" button injected on YouTube video pages. Inline it mimics YouTube's pill
+   buttons using YouTube's own theme variables, so it follows light/dark mode. */
+.ytdm-add-video {
+    display: inline-flex;
+    align-items: center;
+    height: 36px;
+    margin-left: 8px;
+    padding: 0 16px;
+    border: none;
+    border-radius: 18px;
+    background: var(--yt-spec-badge-chip-background, rgba(0, 0, 0, 0.05));
+    color: var(--yt-spec-text-primary, #0f0f0f);
+    font-family: "Roboto", "Arial", sans-serif;
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 36px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.ytdm-add-video:hover:not(:disabled) {
+    background: var(--yt-spec-button-chip-background-hover, rgba(0, 0, 0, 0.1));
+}
+
+.ytdm-add-video:disabled {
+    cursor: progress;
+    opacity: 0.7;
+}
+
+.ytdm-add-video[data-state="done"] {
+    color: #1e8e3e;
+}
+
+.ytdm-add-video[data-state="error"] {
+    color: #d93025;
+}
+
+.ytdm-add-video.ytdm-floating {
+    position: fixed;
+    left: 24px;
+    bottom: 24px;
+    z-index: 2200;
+    margin: 0;
+    background: #d93025;
+    color: #ffffff;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+}
+
+.ytdm-add-video.ytdm-floating:hover:not(:disabled) {
+    background: #b3261e;
+}
+
+.ytdm-add-video.ytdm-floating[data-state="done"],
+.ytdm-add-video.ytdm-floating[data-state="error"] {
+    color: #ffffff;
+}
+
+.ytdm-add-video.ytdm-floating[data-state="done"] {
+    background: #1e8e3e;
+}
+
+/* "+" button on video thumbnails. Top-left, clear of YouTube's own hover buttons
+   (top-right) and the duration badge (bottom-right); hidden until the thumbnail is hovered
+   unless it is showing a result. */
+.ytdm-thumb-add {
+    position: absolute;
+    top: 6px;
+    left: 6px;
+    z-index: 1000;
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    border: none;
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.75);
+    color: #ffffff;
+    font-family: "Roboto", "Arial", sans-serif;
+    font-size: 20px;
+    font-weight: 500;
+    line-height: 32px;
+    text-align: center;
+    cursor: pointer;
+    opacity: 0;
+    transition: opacity 0.15s;
+}
+
+[data-ytdm-thumb]:hover .ytdm-thumb-add,
+.ytdm-thumb-add:focus-visible,
+.ytdm-thumb-add:not([data-state="idle"]) {
+    opacity: 1;
+}
+
+.ytdm-thumb-add:hover:not(:disabled) {
+    background: #d93025;
+}
+
+.ytdm-thumb-add:disabled {
+    cursor: progress;
+}
+
+.ytdm-thumb-add[data-state="done"] {
+    background: #1e8e3e;
+}
+
+.ytdm-thumb-add[data-state="error"] {
+    background: #d93025;
+}
+
+/* Result of the right-click "Add to ytdm" menu. */
+.ytdm-toast {
+    position: fixed;
+    left: 50%;
+    bottom: 32px;
+    z-index: 2300;
+    max-width: min(560px, calc(100vw - 32px));
+    padding: 12px 16px;
+    border-radius: 8px;
+    background: #323232;
+    color: #ffffff;
+    font-family: "Roboto", "Arial", sans-serif;
+    font-size: 14px;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.3);
+    transform: translateX(-50%);
+}
+
+.ytdm-toast[data-state="error"] {
+    background: #b3261e;
+}

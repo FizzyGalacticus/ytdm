@@ -236,5 +236,89 @@ test('describeSync summarizes the last sync', () => {
 test('getSettings fills in defaults', async () => {
     const { run } = loadCommon({ storage: { serverUrl: 'http://nas.local:8080' } });
 
-    assert.deepEqual({ ...(await run('getSettings')()) }, { serverUrl: 'http://nas.local:8080', intervalMinutes: 30, enabled: true });
+    assert.deepEqual({ ...(await run('getSettings')()) }, { serverUrl: 'http://nas.local:8080', intervalMinutes: 30, enabled: true, showYouTubeButton: true });
+});
+
+const addVideoJson = (status, body) => () => ({ ok: status < 400, status, json: async () => body });
+
+test('addVideo posts a canonical watch URL and reports the title', async () => {
+    const { run, calls } = loadCommon({
+        storage: { serverUrl: 'http://nas.local:8080' },
+        fetchImpl: addVideoJson(200, { success: true, data: { id: 'dQw4w9WgXcQ', title: 'A video' } }),
+    });
+    const result = await run('addVideo')('dQw4w9WgXcQ');
+
+    assert.deepEqual({ ...result }, { ok: true, alreadyTracked: false, message: 'Added "A video"' });
+    assert.deepEqual(calls.fetch, [
+        { url: 'http://nas.local:8080/api/videos', method: 'POST', body: { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' } },
+    ]);
+});
+
+test('addVideo passes through already-tracked and channel messages', async () => {
+    const already = loadCommon({
+        storage: { serverUrl: 'http://nas.local:8080' },
+        fetchImpl: addVideoJson(200, { success: true, data: { video_id: 'dQw4w9WgXcQ', already_tracked: true, message: 'Video is already being tracked' } }),
+    });
+    assert.deepEqual({ ...(await already.run('addVideo')('dQw4w9WgXcQ')) }, { ok: true, alreadyTracked: true, message: 'Video is already being tracked' });
+
+    const underChannel = loadCommon({
+        storage: { serverUrl: 'http://nas.local:8080' },
+        fetchImpl: addVideoJson(200, { success: true, data: { video_id: 'dQw4w9WgXcQ', channel_id: 'UCx', message: 'Video added under existing channel' } }),
+    });
+    assert.deepEqual({ ...(await underChannel.run('addVideo')('dQw4w9WgXcQ')) }, { ok: true, alreadyTracked: false, message: 'Video added under existing channel' });
+});
+
+test('addVideo reports failures without throwing', async () => {
+    const cases = [
+        [{ storage: { serverUrl: 'http://nas.local:8080' } }, 'not-an-id', /isn't a YouTube video ID/],
+        [{}, 'dQw4w9WgXcQ', /No ytdm server configured/],
+        [{ storage: { serverUrl: 'http://nas.local:8080' }, hasServerAccess: false }, 'dQw4w9WgXcQ', /hasn't been granted/],
+        [
+            { storage: { serverUrl: 'http://nas.local:8080' }, fetchImpl: addVideoJson(400, { success: false, message: 'Failed to fetch video info: private' }) },
+            'dQw4w9WgXcQ',
+            /ytdm couldn't add the video: Failed to fetch video info: private/,
+        ],
+        [
+            {
+                storage: { serverUrl: 'http://nas.local:8080' },
+                fetchImpl: () => {
+                    throw new TypeError('Failed to fetch');
+                },
+            },
+            'dQw4w9WgXcQ',
+            /Could not reach http:\/\/nas\.local:8080/,
+        ],
+    ];
+    for (const [options, videoId, message] of cases) {
+        const { run, calls } = loadCommon(options);
+        const result = await run('addVideo')(videoId);
+
+        assert.equal(result.ok, false, String(message));
+        assert.match(result.message, message);
+        if (!options.fetchImpl) {
+            assert.equal(calls.fetch.length, 0, String(message));
+        }
+    }
+});
+
+test('videoIdFromUrl understands watch, Shorts, youtu.be, and relative links', () => {
+    const { run } = loadCommon();
+    const videoIdFromUrl = run('videoIdFromUrl');
+
+    for (const [url, expected] of [
+        ['https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'dQw4w9WgXcQ'],
+        ['https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=PL123&t=42s', 'dQw4w9WgXcQ'],
+        ['https://m.youtube.com/watch?v=dQw4w9WgXcQ', 'dQw4w9WgXcQ'],
+        ['https://youtube.com/shorts/dQw4w9WgXcQ', 'dQw4w9WgXcQ'],
+        ['https://youtu.be/dQw4w9WgXcQ?si=abc', 'dQw4w9WgXcQ'],
+        ['/watch?v=dQw4w9WgXcQ&pp=xyz', 'dQw4w9WgXcQ'],
+        ['/shorts/dQw4w9WgXcQ', 'dQw4w9WgXcQ'],
+        ['https://www.youtube.com/', null],
+        ['https://www.youtube.com/@somechannel', null],
+        ['https://www.youtube.com/watch?v=short', null],
+        ['https://example.com/watch?v=dQw4w9WgXcQ', null],
+        ['http://[broken', null],
+    ]) {
+        assert.equal(videoIdFromUrl(url), expected, url);
+    }
 });

@@ -18,6 +18,7 @@ const els = {
     discoverStatus: document.getElementById('discoverStatus'),
     discoverResults: document.getElementById('discoverResults'),
     enabled: document.getElementById('enabled'),
+    showYouTubeButton: document.getElementById('showYouTubeButton'),
     intervalMinutes: document.getElementById('intervalMinutes'),
     saveBtn: document.getElementById('saveBtn'),
     saveStatus: document.getElementById('saveStatus'),
@@ -62,7 +63,7 @@ const save = async () => {
     els.youtubeAccess.hidden = true;
     els.serverUrl.value = serverUrl;
     els.intervalMinutes.value = intervalMinutes;
-    await ext.storage.local.set({ serverUrl, enabled: els.enabled.checked, intervalMinutes });
+    await ext.storage.local.set({ serverUrl, enabled: els.enabled.checked, intervalMinutes, showYouTubeButton: els.showYouTubeButton.checked });
 
     els.saveStatus.textContent = 'Saved, syncing…';
     const lastSync = await syncCookies({ force: true });
@@ -168,6 +169,7 @@ const init = async () => {
     els.youtubeAccess.hidden = youTubeAccess;
     els.serverUrl.value = settings.serverUrl;
     els.enabled.checked = settings.enabled;
+    els.showYouTubeButton.checked = settings.showYouTubeButton;
     els.intervalMinutes.value = settings.intervalMinutes;
     showLastSync(lastSync);
 

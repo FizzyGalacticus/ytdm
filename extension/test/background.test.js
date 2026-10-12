@@ -10,7 +10,7 @@ const authCookieChange = (overrides = {}) => ({ removed: false, cause: 'overwrit
 test('registers its listeners at load', () => {
     const { listeners } = loadBackground();
 
-    for (const name of ['runtime.onStartup', 'runtime.onInstalled', 'storage.onChanged', 'alarms.onAlarm', 'cookies.onChanged']) {
+    for (const name of ['runtime.onStartup', 'runtime.onInstalled', 'runtime.onMessage', 'storage.onChanged', 'alarms.onAlarm', 'cookies.onChanged', 'contextMenus.onClicked']) {
         assert.equal(typeof listeners[name], 'function', `${name} listener`);
     }
 });
@@ -115,4 +115,99 @@ test('cookie rotations are ignored while disabled or without a server', async ()
 
         assert.equal(calls.alarmsCreated.length, 0);
     }
+});
+
+test('add-video messages are answered asynchronously with the add result', async () => {
+    const { listeners, calls } = loadBackground({
+        storage: { serverUrl: SERVER_URL },
+        fetchImpl: () => ({ ok: true, status: 200, json: async () => ({ success: true, data: { title: 'A video' } }) }),
+    });
+    let response;
+    const keepChannelOpen = listeners['runtime.onMessage']({ type: 'add-video', videoId: 'dQw4w9WgXcQ' }, {}, (value) => {
+        response = value;
+    });
+
+    assert.equal(keepChannelOpen, true);
+    await settle();
+    assert.equal(response.ok, true);
+    assert.equal(response.message, 'Added "A video"');
+    assert.equal(calls.fetch[0].url, `${SERVER_URL}/api/videos`);
+});
+
+test('other messages are left alone', () => {
+    const { listeners } = loadBackground({ storage: { serverUrl: SERVER_URL } });
+
+    assert.equal(listeners['runtime.onMessage']({ type: 'something-else' }, {}, () => {}), false);
+    assert.equal(listeners['runtime.onMessage'](undefined, {}, () => {}), false);
+});
+
+test('toggling the YouTube button does not reschedule syncing', async () => {
+    const { listeners, calls } = loadBackground({ storage: { serverUrl: SERVER_URL } });
+    listeners['storage.onChanged']({ showYouTubeButton: { newValue: false } }, 'local');
+    await settle();
+
+    assert.equal(calls.alarmsCreated.length, 0);
+});
+
+test('install and startup (re)build the right-click menus', async () => {
+    for (const [listener, arg] of [['runtime.onInstalled', { reason: 'update' }], ['runtime.onStartup', undefined]]) {
+        const { listeners, calls } = loadBackground({ storage: { serverUrl: SERVER_URL } });
+        await listeners[listener](arg);
+
+        assert.equal(calls.menusRemovedAll, 1, listener);
+        assert.deepEqual(calls.menusCreated.map(({ id, contexts }) => ({ id, contexts })), [
+            { id: 'ytdm-add-video-link', contexts: ['link'] },
+            { id: 'ytdm-add-video-page', contexts: ['page', 'video'] },
+        ]);
+        assert.deepEqual(calls.menusCreated[0].documentUrlPatterns, ['https://www.youtube.com/*']);
+    }
+});
+
+const addedVideoFetch = () => ({ ok: true, status: 200, json: async () => ({ success: true, data: { title: 'A video' } }) });
+
+test('the link menu adds the linked video and reports back to the tab', async () => {
+    const { listeners, calls } = loadBackground({ storage: { serverUrl: SERVER_URL }, fetchImpl: addedVideoFetch });
+    await listeners['contextMenus.onClicked'](
+        { menuItemId: 'ytdm-add-video-link', linkUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&pp=abc', pageUrl: 'https://www.youtube.com/' },
+        { id: 7 },
+    );
+
+    assert.deepEqual(calls.fetch[0].body, { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' });
+    assert.deepEqual(calls.tabMessages, [
+        { tabId: 7, message: { type: 'add-video-result', result: { ok: true, alreadyTracked: false, message: 'Added "A video"' } } },
+    ]);
+});
+
+test('the page menu adds the video being watched', async () => {
+    const { listeners, calls } = loadBackground({ storage: { serverUrl: SERVER_URL }, fetchImpl: addedVideoFetch });
+    await listeners['contextMenus.onClicked']({ menuItemId: 'ytdm-add-video-page', pageUrl: 'https://www.youtube.com/shorts/oHg5SJYRHA0' }, { id: 3 });
+
+    assert.deepEqual(calls.fetch[0].body, { url: 'https://www.youtube.com/watch?v=oHg5SJYRHA0' });
+    assert.equal(calls.tabMessages[0].message.result.ok, true);
+});
+
+test('a non-video link reports an error without calling ytdm', async () => {
+    const { listeners, calls } = loadBackground({ storage: { serverUrl: SERVER_URL } });
+    await listeners['contextMenus.onClicked']({ menuItemId: 'ytdm-add-video-link', linkUrl: 'https://www.youtube.com/watch?v=nope' }, { id: 7 });
+
+    assert.equal(calls.fetch.length, 0);
+    assert.equal(calls.tabMessages[0].message.result.ok, false);
+    assert.match(calls.tabMessages[0].message.result.message, /isn't a YouTube video link/);
+});
+
+test('other menu items are ignored, and an unreachable tab does not throw', async () => {
+    const ignored = loadBackground({ storage: { serverUrl: SERVER_URL } });
+    await ignored.listeners['contextMenus.onClicked']({ menuItemId: 'someone-else' }, { id: 7 });
+    assert.equal(ignored.calls.fetch.length, 0);
+    assert.equal(ignored.calls.tabMessages.length, 0);
+
+    const closedTab = loadBackground({
+        storage: { serverUrl: SERVER_URL },
+        fetchImpl: addedVideoFetch,
+        tabMessageImpl: () => {
+            throw new Error('Could not establish connection. Receiving end does not exist.');
+        },
+    });
+    await closedTab.listeners['contextMenus.onClicked']({ menuItemId: 'ytdm-add-video-link', linkUrl: 'https://youtu.be/dQw4w9WgXcQ' }, { id: 9 });
+    assert.equal(closedTab.calls.fetch.length, 1);
 });

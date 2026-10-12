@@ -743,6 +743,14 @@ func (api *APIServer) addVideo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Re-adding a standalone video that's already tracked is a no-op (the browser
+	// extension's one-click button makes repeats likely). Checked before any metadata
+	// fetch so it's cheap, and so it doesn't fall through to a duplicate-row insert error.
+	if video.ID != "" && api.storage.HasVideo(video.ID) {
+		api.sendSuccess(w, map[string]any{"video_id": video.ID, "already_tracked": true, "message": "Video is already being tracked"})
+		return
+	}
+
 	// Fetch video title/uploader via oEmbed first, then fall back to yt-dlp.
 	var fetchedInfo *VideoInfo
 	if video.Title == "" {
@@ -858,7 +866,7 @@ func (api *APIServer) addVideoUnderTrackedChannel(w http.ResponseWriter, video s
 	// already seen must be a no-op, not a fresh download attempt.
 	if api.storage.IsVideoDownloaded(channelID, video.ID) {
 		logScopef("channel", channelID, channelID, "Manual add-video skipped for %s: already downloaded or pruned under this channel", video.ID)
-		api.sendSuccess(w, map[string]string{"video_id": video.ID, "channel_id": channelID, "message": "Video is already tracked under this channel"})
+		api.sendSuccess(w, map[string]any{"video_id": video.ID, "channel_id": channelID, "already_tracked": true, "message": "Video is already tracked under this channel"})
 		return
 	}
 
