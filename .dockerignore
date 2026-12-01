@@ -36,5 +36,6 @@ README.md
 LICENSE
 *.md
 
-# Browser extension (built and released separately)
-extension/
+# Browser extension build output and tests (the source and any signed .xpi are embedded)
+extension/dist/
+extension/test/

@@ -102,6 +102,8 @@ func (api *APIServer) routes() http.Handler {
 	mux.HandleFunc("/api/notifications/test", api.handleNotificationTest)
 	mux.HandleFunc("/api/database", api.handleDatabase)
 	mux.HandleFunc("/api/database/migrate", api.handleDatabaseMigrate)
+	mux.HandleFunc("/api/extension", api.handleExtension)
+	mux.HandleFunc("/extension/", api.handleExtensionDownload)
 
 	// Static file server from embedded files
 	staticFS, err := fs.Sub(staticFiles, "static")

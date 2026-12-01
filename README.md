@@ -153,10 +153,14 @@ Example format:
 
 The **ytdm Cookie Sync** extension runs in the background of your everyday browser and checks your YouTube cookies on a configurable interval (default every 30 minutes) and about a minute after YouTube rotates your session. It pushes them to ytdm only when they've changed since its last successful push, which it tracks with a stored hash. This keeps the cookies fresh, so you never have to re-export them by hand. It only pushes while you're signed in to YouTube, so signing out never wipes the cookies already on the server.
 
-Downloads (rebuilt on the rolling [`latest` release](https://github.com/FizzyGalacticus/ytdm/releases/tag/latest)):
+Install it from the web UI: **Configuration → Cookies** has install buttons for both browsers (the one you're using is highlighted), with step-by-step instructions. ytdm serves the extension itself, so there is nothing to fetch from GitHub.
 
-- **Firefox** (140+): [ytdm-cookie-sync-firefox.xpi](https://github.com/FizzyGalacticus/ytdm/releases/download/latest/ytdm-cookie-sync-firefox.xpi). This is signed by Mozilla as an unlisted (self-distributed) add-on. Open `about:addons`, click the gear icon, choose **Install Add-on From File...**, and pick the downloaded `.xpi`.
-- **Chrome / Chromium / Edge / Brave** (120+): [ytdm-cookie-sync-chrome.zip](https://github.com/FizzyGalacticus/ytdm/releases/download/latest/ytdm-cookie-sync-chrome.zip). Chrome only installs signed extensions from the Chrome Web Store, so this is loaded unpacked: unzip it somewhere permanent, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and pick the unzipped folder. To update, unzip the new version over it and click the reload icon on the extension.
+- **Firefox** (140+): click **Install for Firefox**, allow the site to install an add-on, then click **Add**. It's signed by Mozilla as an unlisted (self-distributed) add-on. If Firefox saves the `.xpi` instead of offering to install it, open `about:addons`, click the gear icon, choose **Install Add-on From File...**, and pick it. Official images and release binaries include the signed add-on; builds made without the AMO signing secrets (including local `go build`s) link to the copy on the [`latest` release](https://github.com/FizzyGalacticus/ytdm/releases/download/latest/ytdm-cookie-sync-firefox.xpi) instead.
+- **Chrome / Chromium / Edge / Brave** (120+): click **Download for Chrome, Edge, or Brave**. These browsers only install packaged extensions from their own stores, so this one is loaded unpacked: unzip it somewhere permanent, open `chrome://extensions`, turn on **Developer mode**, click **Load unpacked**, and pick the unzipped folder. To update, unzip the new version over it and click the reload icon on the extension.
+
+- **Firefox without the signed add-on:** the web UI also offers an unsigned build (`ytdm-cookie-sync-firefox-unsigned.zip`). Any Firefox can load it from `about:debugging#/runtime/this-firefox` → **Load Temporary Add-on...**, but Firefox removes temporary add-ons when it restarts, so cookies stop syncing until it's loaded again. Firefox Developer Edition, Nightly, and ESR can install it permanently after setting `xpinstall.signatures.required` to `false` in `about:config`; regular Firefox ignores that setting.
+
+The same packages are also attached to the rolling [`latest` release](https://github.com/FizzyGalacticus/ytdm/releases/tag/latest).
 
 Setup:
 
@@ -181,7 +185,7 @@ Notes:
 
 Building it yourself: `task extension:build` writes unpacked builds and zips to `extension/dist/`, `task test:extension` runs its tests, and `task extension:run:firefox` / `task extension:run:chrome` open a throwaway browser profile with it loaded. For a temporary Firefox install, load `extension/dist/firefox/manifest.json` from `about:debugging`.
 
-Release signing: CI signs the Firefox build through [AMO](https://addons.mozilla.org/developers/addon/api/key/) when the `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` repository secrets are set, and only rebuilds the extensions on pushes that change `extension/`.
+Release signing: CI signs the Firefox build through [AMO](https://addons.mozilla.org/developers/addon/api/key/) when the `AMO_JWT_ISSUER` and `AMO_JWT_SECRET` repository secrets are set, and only re-signs on pushes that change `extension/` (AMO signs each version once); otherwise it reuses the signed copy from the `latest` release. It places that `.xpi` in `extension/signed/` before building the image and binaries, which embed it. To bundle one in your own build, put a signed `ytdm-cookie-sync-firefox.xpi` there before `go build`.
 
 ## Database
 
@@ -330,6 +334,12 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 ### Cookies
 - `POST /api/cookies` - Save cookies: `{"cookie_text": "<netscape cookies>", "source": "Firefox extension"}` (`source` is optional and defaults to `web UI`)
 - `POST /api/cookies/clear` - Clear all cookies
+
+### Browser Extension
+- `GET /api/extension` - Bundled extension version and download URLs (`chrome_url`, `firefox_url`, `firefox_unsigned_url`, and `firefox_bundled`, false when the Firefox link points at the GitHub release)
+- `GET /extension/ytdm-cookie-sync-chrome.zip` - Chrome/Edge/Brave package, to load unpacked
+- `GET /extension/ytdm-cookie-sync-firefox.xpi` - Mozilla-signed Firefox add-on (only in builds that bundle it)
+- `GET /extension/ytdm-cookie-sync-firefox-unsigned.zip` - Unsigned Firefox build, for temporary loading or Firefox editions that allow unsigned add-ons
 
 ### Status
 - `GET /api/status` - Service status (includes `cookies_updated_at` and `cookies_updated_by`)

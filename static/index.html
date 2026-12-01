@@ -543,10 +543,36 @@
                                                 </div>
                                                 <div class="col-12">
                                                     <label class="form-label">Or Sync Automatically With The Browser Extension</label>
-                                                    <p class="mb-1"><small>The ytdm Cookie Sync extension pushes your YouTube cookies here in the background, so they never go stale.
-                                                        Download it for <a href="https://github.com/FizzyGalacticus/ytdm/releases/download/latest/ytdm-cookie-sync-firefox.xpi">Firefox</a>
-                                                        or <a href="https://github.com/FizzyGalacticus/ytdm/releases/download/latest/ytdm-cookie-sync-chrome.zip">Chrome</a>
-                                                        (<a href="https://github.com/FizzyGalacticus/ytdm#browser-extension-cookie-sync" target="_blank" rel="noopener">install steps</a>).</small></p>
+                                                    <p class="mb-2"><small>The ytdm Cookie Sync extension pushes your YouTube cookies here in the background, so they never go stale, and adds an <strong>Add to ytdm</strong> button on YouTube.
+                                                        <span id="extensionVersion" class="text-muted"></span></small></p>
+                                                    <div class="d-flex flex-wrap gap-2 mb-2">
+                                                        <a class="btn btn-sm btn-outline-primary" id="extensionFirefoxBtn" href="/extension/ytdm-cookie-sync-firefox.xpi"><i class="bi bi-browser-firefox"></i> Install for Firefox</a>
+                                                        <a class="btn btn-sm btn-outline-primary" id="extensionChromeBtn" href="/extension/ytdm-cookie-sync-chrome.zip" download><i class="bi bi-browser-chrome"></i> Download for Chrome, Edge, or Brave</a>
+                                                    </div>
+                                                    <details class="mb-2" id="extensionFirefoxSteps">
+                                                        <summary><small>Firefox install steps (Firefox 140+)</small></summary>
+                                                        <ol class="small mb-0 mt-1">
+                                                            <li>Click <strong>Install for Firefox</strong>. If Firefox asks whether to allow this site to install an add-on, choose <strong>Continue to Installation</strong>, then <strong>Add</strong>.</li>
+                                                            <li>If Firefox saves the file instead, open <code>about:addons</code>, click the gear icon, choose <strong>Install Add-on From File...</strong>, and pick the downloaded <code>.xpi</code>.</li>
+                                                        </ol>
+                                                        <p class="small text-muted mb-0 mt-1 d-none" id="extensionFirefoxReleaseNote">This ytdm build doesn't include the Mozilla-signed add-on, so the button downloads it from the latest GitHub release.</p>
+                                                        <p class="small mb-1 mt-2"><strong>Unsigned alternative</strong> (if you can't use the signed add-on): <a id="extensionFirefoxUnsignedLink" href="/extension/ytdm-cookie-sync-firefox-unsigned.zip" download>download the unsigned build</a>. Firefox doesn't allow web pages to link to its <code>about:</code> pages, so copy and paste these addresses.</p>
+                                                        <ul class="small mb-0">
+                                                            <li><strong>Temporary, any Firefox:</strong> open <code>about:debugging#/runtime/this-firefox</code> <button type="button" class="btn btn-link btn-sm p-0 align-baseline extension-copy-btn" data-copy="about:debugging#/runtime/this-firefox"><i class="bi bi-clipboard"></i> copy</button>, click <strong>Load Temporary Add-on...</strong>, and pick the downloaded zip. <span class="text-warning-emphasis">Firefox removes it when it restarts, and cookies stop syncing until you load it again.</span></li>
+                                                            <li><strong>Permanent, Developer Edition, Nightly, or ESR only:</strong> in <code>about:config</code> <button type="button" class="btn btn-link btn-sm p-0 align-baseline extension-copy-btn" data-copy="about:config"><i class="bi bi-clipboard"></i> copy</button> set <code>xpinstall.signatures.required</code> to <code>false</code>, then in <code>about:addons</code> <button type="button" class="btn btn-link btn-sm p-0 align-baseline extension-copy-btn" data-copy="about:addons"><i class="bi bi-clipboard"></i> copy</button> click the gear icon, choose <strong>Install Add-on From File...</strong>, and pick the zip. Regular Firefox ignores this setting.</li>
+                                                        </ul>
+                                                    </details>
+                                                    <details class="mb-2" id="extensionChromeSteps">
+                                                        <summary><small>Chrome, Edge, and Brave install steps (Chrome 120+)</small></summary>
+                                                        <ol class="small mb-0 mt-1">
+                                                            <li>Click <strong>Download for Chrome, Edge, or Brave</strong> and unzip it into a folder you'll keep (the browser loads it from there).</li>
+                                                            <li>Open <code>chrome://extensions</code> (<code>edge://extensions</code> in Edge, <code>brave://extensions</code> in Brave) and turn on <strong>Developer mode</strong>.</li>
+                                                            <li>Click <strong>Load unpacked</strong> and pick the unzipped folder.</li>
+                                                            <li>To update later, unzip a new download over the same folder and click the extension's reload icon.</li>
+                                                        </ol>
+                                                        <p class="small text-muted mb-0 mt-1">These browsers only install packaged extensions from their own stores, so this one is loaded unpacked.</p>
+                                                    </details>
+                                                    <p class="mb-1"><small>After installing, the extension's settings page opens and looks for this server. Pick it, or enter the address below, and approve the permission prompt.</small></p>
                                                     <p class="mb-1"><small>Server address for the extension: <code id="extensionServerUrl"></code></small></p>
                                                     <p class="mb-0"><small>Cookies last updated: <span id="cookiesLastUpdated">never</span></small></p>
                                                 </div>

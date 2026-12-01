@@ -7,6 +7,7 @@ WORKDIR /build
 COPY *.go go.mod go.sum ./
 COPY static ./static
 COPY storage ./storage
+COPY extension ./extension
 
 # Build static binary with embedded files
 ARG GIT_COMMIT=dev

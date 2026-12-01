@@ -35,6 +35,8 @@ Primary runtime artifacts:
 - `downloader.go`: `yt-dlp` interaction and download flow
 - `updater.go`: `yt-dlp` auto-update logic
 - `startup_cleanup.go`: startup reconciliation/cleanup
+- `extension_bundle.go`: serves the embedded browser extension (`extension/`) for install from the web UI
+- `extension/`: ytdm Cookie Sync browser extension (Firefox and Chrome); `node --test 'extension/test/*.test.js'`
 - `extension/`: Firefox/Chrome cookie-sync extension (`src/`, per-browser manifests, `build.sh`, `test/`)
 - `*_test.go`: test coverage by domain
 
@@ -104,6 +106,7 @@ Primary runtime artifacts:
 - Status: `GET /api/status`, `GET /api/downloads` (queue and progress), `GET /health`
 - Notifications: `POST /api/notifications/test`
 - Database: `GET /api/database`, `POST /api/database/migrate`
+- Browser extension: `GET /api/extension`, `GET /extension/ytdm-cookie-sync-{chrome.zip,firefox.xpi,firefox-unsigned.zip}`
 
 When changing request/response types, keep API tests in sync.
 

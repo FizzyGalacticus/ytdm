@@ -26,13 +26,23 @@ jobs:
   publish-image:
     name: Publish Docker image to GHCR
     runs-on: ubuntu-latest
-    needs: test
+    needs:
+    - test
+    - build-extensions
     if: github.event_name == 'push'
     permissions:
       contents: read
       packages: write
     steps:
     - uses: actions/checkout@v4
+
+    - name: Download signed Firefox extension
+      # Missing when AMO signing isn't configured; the binary then links to the GitHub release.
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: extension-bundle
+        path: extension/signed
 
     - name: Set image name
       id: image
@@ -57,7 +67,9 @@ jobs:
   build-binaries:
     name: Build release binaries
     runs-on: ubuntu-latest
-    needs: test
+    needs:
+    - test
+    - build-extensions
     if: github.event_name == 'push'
     strategy:
       fail-fast: false
@@ -89,6 +101,14 @@ jobs:
           archive_name: ytdm-darwin-arm64.tar.gz
     steps:
     - uses: actions/checkout@v4
+
+    - name: Download signed Firefox extension
+      # Missing when AMO signing isn't configured; the binary then links to the GitHub release.
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: extension-bundle
+        path: extension/signed
 
     - name: Set up Go
       uses: actions/setup-go@v5
@@ -193,6 +213,29 @@ jobs:
         name: release-extensions
         path: release-extensions/*
         if-no-files-found: error
+
+    # The image and binaries embed the signed Firefox build so the web UI can install it:
+    # the one signed above, or the one already on the release when the extension didn't change.
+    - name: Collect signed Firefox extension for bundling
+      if: github.event_name == 'push'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        mkdir -p extension-bundle
+        if [ -f release-extensions/ytdm-cookie-sync-firefox.xpi ]; then
+          cp release-extensions/ytdm-cookie-sync-firefox.xpi extension-bundle/
+        else
+          gh release download latest -p ytdm-cookie-sync-firefox.xpi -D extension-bundle || \
+            echo "::warning::No signed Firefox extension to bundle; the web UI will link to the GitHub release"
+        fi
+
+    - name: Upload signed Firefox extension for bundling
+      if: github.event_name == 'push'
+      uses: actions/upload-artifact@v4
+      with:
+        name: extension-bundle
+        path: extension-bundle/*
+        if-no-files-found: warn
 
   publish-release:
     name: Publish latest GitHub release

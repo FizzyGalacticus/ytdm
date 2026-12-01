@@ -339,6 +339,62 @@ const moveToChannel = async (videoID) => {
 // Load status
 document.getElementById('extensionServerUrl').textContent = window.location.origin;
 
+// Browser extension install links: the bundled packages, with the current browser's first.
+async function loadExtensionInfo() {
+    const isFirefox = navigator.userAgent.includes('Firefox/');
+    const ownButton = document.getElementById(isFirefox ? 'extensionFirefoxBtn' : 'extensionChromeBtn');
+    ownButton.classList.replace('btn-outline-primary', 'btn-primary');
+    ownButton.parentElement.prepend(ownButton);
+    document.getElementById(isFirefox ? 'extensionFirefoxSteps' : 'extensionChromeSteps').open = true;
+
+    try {
+        const response = await fetch(`${API_BASE}/extension`);
+        const data = await response.json();
+        if (!data.success) {
+            return;
+        }
+        const info = data.data;
+        document.getElementById('extensionFirefoxBtn').href = info.firefox_url;
+        document.getElementById('extensionChromeBtn').href = info.chrome_url;
+        document.getElementById('extensionFirefoxUnsignedLink').href = info.firefox_unsigned_url;
+        document.getElementById('extensionFirefoxReleaseNote').classList.toggle('d-none', info.firefox_bundled);
+        if (info.version) {
+            document.getElementById('extensionVersion').textContent = `Version ${info.version}.`;
+        }
+    } catch (error) {
+        console.error('Failed to load extension info:', error);
+    }
+}
+loadExtensionInfo();
+
+// Copy buttons for browser-internal addresses that pages aren't allowed to link to.
+// navigator.clipboard needs a secure context, which a plain-HTTP LAN address isn't.
+function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+        return navigator.clipboard.writeText(text);
+    }
+    const input = document.createElement('textarea');
+    input.value = text;
+    input.style.position = 'fixed';
+    input.style.opacity = '0';
+    document.body.appendChild(input);
+    input.select();
+    const copied = document.execCommand('copy');
+    input.remove();
+    return copied ? Promise.resolve() : Promise.reject(new Error('copy failed'));
+}
+
+document.querySelectorAll('.extension-copy-btn').forEach((button) => {
+    button.addEventListener('click', async () => {
+        try {
+            await copyText(button.dataset.copy);
+            showToast(`Copied ${button.dataset.copy}`);
+        } catch {
+            showToast(`Couldn't copy; type ${button.dataset.copy} into the address bar`, true);
+        }
+    });
+});
+
 async function loadStatus() {
     try {
         const response = await fetch(`${API_BASE}/status`);

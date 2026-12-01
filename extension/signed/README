@@ -1,0 +1,2 @@
+CI places the Mozilla-signed ytdm-cookie-sync-firefox.xpi here before building ytdm,
+which embeds it so the web UI can install it. It is not committed.
