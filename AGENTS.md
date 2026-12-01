@@ -103,7 +103,7 @@ Primary runtime artifacts:
 - Videos: `GET/POST/DELETE /api/videos`
 - Config: `GET/PUT /api/config`
 - Cookies: `POST /api/cookies`, `POST /api/cookies/clear`
-- Status: `GET /api/status`, `GET /api/downloads` (queue and progress), `GET /health`
+- Status: `GET /api/status`, `GET /api/downloads` (queue and progress), `GET /api/downloads/recent` (recently downloaded videos), `GET /health`
 - Notifications: `POST /api/notifications/test`
 - Database: `GET /api/database`, `POST /api/database/migrate`
 - Browser extension: `GET /api/extension`, `GET /extension/ytdm-cookie-sync-{chrome.zip,firefox.xpi,firefox-unsigned.zip}`

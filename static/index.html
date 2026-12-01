@@ -148,6 +148,11 @@
                 </button>
             </li>
             <li class="nav-item" role="presentation">
+                <button class="nav-link" id="downloads-tab" data-bs-toggle="tab" data-bs-target="#downloads-pane" type="button" role="tab" aria-controls="downloads-pane" aria-selected="false">
+                    <i class="bi bi-download"></i> Downloads
+                </button>
+            </li>
+            <li class="nav-item" role="presentation">
                 <button class="nav-link" id="config-tab" data-bs-toggle="tab" data-bs-target="#config-pane" type="button" role="tab" aria-controls="config-pane" aria-selected="false">
                     <i class="bi bi-gear"></i> Configuration
                 </button>
@@ -309,6 +314,29 @@
                     <div class="card-body">
                         <h5 class="card-title">Monitored Videos</h5>
                         <div id="videosList">Loading...</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Downloads Tab -->
+            <div class="tab-pane fade" id="downloads-pane" role="tabpanel" aria-labelledby="downloads-tab">
+                <div class="card mb-4">
+                    <div class="card-body">
+                        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+                            <h5 class="card-title mb-0">Recently Downloaded</h5>
+                            <div class="d-flex gap-2">
+                                <select class="form-select form-select-sm w-auto" id="recentDownloadsLimit" aria-label="Number of videos to show">
+                                    <option value="25">Last 25</option>
+                                    <option value="50" selected>Last 50</option>
+                                    <option value="100">Last 100</option>
+                                    <option value="250">Last 250</option>
+                                </select>
+                                <button class="btn btn-outline-light btn-sm" id="refreshRecentDownloadsBtn">
+                                    <i class="bi bi-arrow-clockwise"></i> Refresh
+                                </button>
+                            </div>
+                        </div>
+                        <div id="recentDownloadsList">Loading...</div>
                     </div>
                 </div>
             </div>

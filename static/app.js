@@ -1564,6 +1564,103 @@ async function loadDownloads() {
     _downloadsTimer = setTimeout(loadDownloads, busy ? 2000 : 15000);
 }
 
+// ---- Recently downloaded videos ----
+
+let _lastRecentDownloadsBody = null;
+
+// "5 min ago" style label for recent timestamps, falling back to the date for older ones.
+function formatTimeAgo(dateStr) {
+    const seconds = Math.round((Date.now() - new Date(dateStr)) / 1000);
+    if (seconds < 60) return 'just now';
+    const minutes = Math.round(seconds / 60);
+    if (minutes < 60) return `${minutes} min ago`;
+    const hours = Math.round(minutes / 60);
+    if (hours < 24) return `${hours} hr ago`;
+    const days = Math.round(hours / 24);
+    if (days < 7) return `${days} day${days === 1 ? '' : 's'} ago`;
+    return new Date(dateStr).toLocaleDateString();
+}
+
+function isSetDate(dateStr) {
+    return dateStr && !dateStr.startsWith('0001-01-01');
+}
+
+async function loadRecentDownloads(force = false) {
+    const list = document.getElementById('recentDownloadsList');
+    const limit = document.getElementById('recentDownloadsLimit').value;
+    try {
+        const response = await fetch(`${API_BASE}/downloads/recent?limit=${encodeURIComponent(limit)}`);
+        const body = await response.text();
+        if (!force && body === _lastRecentDownloadsBody) return;
+        const data = JSON.parse(body);
+        if (!data.success) {
+            _lastRecentDownloadsBody = null;
+            list.innerHTML = `<p class="text-danger">${escapeHtml(data.message || 'Failed to load downloads')}</p>`;
+            return;
+        }
+        _lastRecentDownloadsBody = body;
+        const downloads = data.data || [];
+        if (downloads.length === 0) {
+            list.innerHTML = '<p class="text-muted">Nothing downloaded yet</p>';
+            return;
+        }
+        list.innerHTML = `
+            <div class="table-responsive">
+                <table class="table table-dark table-hover align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th class="d-none d-sm-table-cell" style="width: 128px"></th>
+                            <th>Title</th>
+                            <th class="d-none d-md-table-cell">Channel</th>
+                            <th class="d-none d-lg-table-cell">Published</th>
+                            <th class="text-nowrap">Downloaded</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        ${downloads.map(renderRecentDownloadRow).join('')}
+                    </tbody>
+                </table>
+            </div>`;
+    } catch (error) {
+        _lastRecentDownloadsBody = null;
+        list.innerHTML = '<p class="text-danger">Failed to load downloads</p>';
+        console.error('Failed to load recent downloads:', error);
+    }
+}
+
+function renderRecentDownloadRow(d) {
+    const id = encodeURIComponent(d.id);
+    const url = attr(/^https?:\/\//.test(d.url || '') ? d.url : `https://www.youtube.com/watch?v=${id}`);
+    const channel = escapeHtml(d.channel_name || d.channel_id || 'Unknown');
+    const individual = d.individual ? ' <span class="badge bg-secondary">Individual</span>' : '';
+    // Publish dates are day-precision values stored as UTC midnight; show that day, not the local one.
+    const published = isSetDate(d.publish_date)
+        ? escapeHtml(new Date(d.publish_date).toLocaleDateString(undefined, { timeZone: 'UTC' }))
+        : '';
+    const downloaded = isSetDate(d.download_date)
+        ? `<span title="${attr(new Date(d.download_date).toLocaleString())}">${escapeHtml(formatTimeAgo(d.download_date))}</span>`
+        : '';
+    return `
+        <tr>
+            <td class="d-none d-sm-table-cell">
+                <a href="${url}" target="_blank" rel="noopener">
+                    <img src="https://i.ytimg.com/vi/${id}/mqdefault.jpg" alt="" loading="lazy" width="120" height="68" class="rounded" style="object-fit: cover">
+                </a>
+            </td>
+            <td>
+                <a href="${url}" target="_blank" rel="noopener" class="link-light">${escapeHtml(d.title || d.id)}</a>
+                <div class="d-md-none small text-muted">${channel}${individual}</div>
+            </td>
+            <td class="d-none d-md-table-cell">${channel}${individual}</td>
+            <td class="d-none d-lg-table-cell text-nowrap">${published}</td>
+            <td class="text-nowrap">${downloaded}</td>
+        </tr>`;
+}
+
+document.getElementById('recentDownloadsLimit').addEventListener('change', () => loadRecentDownloads(true));
+document.getElementById('refreshRecentDownloadsBtn').addEventListener('click', () => loadRecentDownloads(true));
+document.getElementById('downloads-tab').addEventListener('shown.bs.tab', () => loadRecentDownloads(true));
+
 // Initial load — channels must complete first so _trackedChannelIDs is populated
 // before videos are rendered (prevents missing Move/Convert buttons on first paint).
 loadStatus();
@@ -1572,12 +1669,14 @@ loadConfig();
 loadDatabaseInfo();
 loadLogs();
 loadDownloads();
+loadRecentDownloads();
 
 // Refresh data every 30 seconds
 setInterval(() => {
     loadStatus();
     loadChannels().then(loadVideos);
     loadLogs();
+    loadRecentDownloads();
 }, 30000);
 
 

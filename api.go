@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -96,6 +97,7 @@ func (api *APIServer) routes() http.Handler {
 	mux.HandleFunc("/api/cookies/clear", api.handleClearCookies)
 	mux.HandleFunc("/api/status", api.handleStatus)
 	mux.HandleFunc("/api/downloads", api.handleDownloads)
+	mux.HandleFunc("/api/downloads/recent", api.handleRecentDownloads)
 	mux.HandleFunc("/health", api.handleHealth)
 	mux.HandleFunc("/api/ping", api.handlePing)
 	mux.HandleFunc("/api/logs", api.handleLogs)
@@ -1379,6 +1381,35 @@ func (api *APIServer) handleDownloads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	api.sendSuccess(w, downloads.Snapshot())
+}
+
+const (
+	recentDownloadsDefaultLimit = 50
+	recentDownloadsMaxLimit     = 500
+)
+
+// handleRecentDownloads lists videos that are currently downloaded, newest download first.
+// ?limit=N caps the list (default 50, at most 500).
+func (api *APIServer) handleRecentDownloads(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		api.sendError(w, http.StatusMethodNotAllowed, "Method not allowed")
+		return
+	}
+	limit := recentDownloadsDefaultLimit
+	if raw := r.URL.Query().Get("limit"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			api.sendError(w, http.StatusBadRequest, "limit must be a positive number")
+			return
+		}
+		limit = min(n, recentDownloadsMaxLimit)
+	}
+	recent, err := api.storage.RecentDownloads(limit)
+	if err != nil {
+		api.sendError(w, http.StatusInternalServerError, "Failed to load recent downloads: "+err.Error())
+		return
+	}
+	api.sendSuccess(w, recent)
 }
 
 func getYtDlpVersion(ytDlpPath string) string {

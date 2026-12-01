@@ -347,6 +347,7 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 
 - `GET /api/status` - Service status (`uptime`, `uptime_seconds`, `started_at`, cached `yt_dlp_version`, ...)
 - `GET /api/downloads` - Queued and running downloads with live progress (`phase` is `queued`, `downloading` or `processing`; `percent` is null while the size is unknown)
+- `GET /api/downloads/recent?limit=50` - Videos currently downloaded (from channels and individually tracked), most recent first, with their channel or uploader. `limit` defaults to 50, max 500. Shown in the web UI's **Downloads** tab.
 - `GET /api/logs` - Recent logs
   - Optional query params: `scope_type=channel|video`, `scope_id=<id>`
 
@@ -475,6 +476,7 @@ docker build -t ytdm:latest --no-cache .
 
 - `GET /api/status` - Get service status
 - `GET /api/downloads` - Get queued and running downloads with progress
+- `GET /api/downloads/recent` - Get recently downloaded videos (`limit`, default 50)
 - `GET /api/logs` - Get recent logs (supports `scope_type` and `scope_id` filters)
 - `GET /health` - Health check (see above)
 

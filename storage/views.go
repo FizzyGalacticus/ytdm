@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 )
 
 type channelVideoBuckets struct {
@@ -208,4 +209,59 @@ func (s *Storage) queryVideos(whereClause string, args ...any) ([]Video, error) 
 		videos = append(videos, v)
 	}
 	return videos, rows.Err()
+}
+
+// RecentDownload is a downloaded video (from a channel or tracked individually) for the
+// recent downloads list.
+type RecentDownload struct {
+	ID           string    `json:"id"`
+	Title        string    `json:"title"`
+	URL          string    `json:"url"`
+	DownloadDate time.Time `json:"download_date"`
+	PublishDate  time.Time `json:"publish_date"`
+	// ChannelID and ChannelName are the tracked channel for channel videos, or the cached
+	// uploader for individually tracked ones.
+	ChannelID   string `json:"channel_id"`
+	ChannelName string `json:"channel_name"`
+	Individual  bool   `json:"individual"`
+}
+
+// RecentDownloads returns up to limit videos that are currently downloaded, most recently
+// downloaded first. Pruned videos are left out since their files are gone.
+func (s *Storage) RecentDownloads(limit int) ([]RecentDownload, error) {
+	rows, err := s.db.Query(`SELECT vs.source_video_id,
+		COALESCE(vs.url, 'https://www.youtube.com/watch?v=' || vs.source_video_id),
+		v.title, v.download_date, v.publish_date,
+		COALESCE(cs.source_channel_id, vs.uploader_source_channel_id),
+		COALESCE(c.name, vs.uploader_name),
+		CASE WHEN ivt.video_id IS NULL THEN 0 ELSE 1 END
+		FROM videos v
+		JOIN video_sources vs ON vs.video_id = v.id AND vs.source_id = ?
+		LEFT JOIN channel_videos cv ON cv.video_id = v.id
+		LEFT JOIN channels c ON c.id = cv.channel_id
+		LEFT JOIN channel_sources cs ON cs.channel_id = c.id AND cs.source_id = vs.source_id
+		LEFT JOIN individual_video_tracking ivt ON ivt.video_id = v.id
+		WHERE v.status = 'downloaded'
+		ORDER BY v.download_date DESC, v.id DESC
+		LIMIT ?`, sourceYouTube, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	downloads := []RecentDownload{}
+	for rows.Next() {
+		var d RecentDownload
+		var downloadDate, publishDate sql.NullString
+		var individual int
+		if err := rows.Scan(&d.ID, &d.URL, &d.Title, &downloadDate, &publishDate,
+			&d.ChannelID, &d.ChannelName, &individual); err != nil {
+			return nil, err
+		}
+		d.DownloadDate = nullToTime(downloadDate)
+		d.PublishDate = nullToTime(publishDate)
+		d.Individual = individual == 1
+		downloads = append(downloads, d)
+	}
+	return downloads, rows.Err()
 }
