@@ -16,9 +16,6 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// sourceYouTube is sources.id for the 'youtube' row seeded by migration 0001.
-const sourceYouTube = 1
-
 // PrunedVideo records a video that was downloaded and then pruned, along with its
 // publish date so that expired entries can be evicted from the list over time.
 type PrunedVideo struct {
@@ -47,7 +44,8 @@ type DownloadedVideo struct {
 	DisablePruning bool      `json:"disable_pruning"`
 }
 
-// Channel represents a YouTube channel to monitor.
+// Channel represents a channel to monitor. It can publish in several places (Links), with
+// ID and URL being the first one's. Any link's ID identifies the channel.
 type Channel struct {
 	ID                  string            `json:"id"`
 	URL                 string            `json:"url"`
@@ -69,9 +67,12 @@ type Channel struct {
 	BacklogScanComplete bool              `json:"backlog_scan_complete,omitempty"`
 	// DisableNotifications opts this channel out of new-video webhook notifications.
 	DisableNotifications bool `json:"disable_notifications"`
+	// Links are the places this channel publishes, YouTube first. LastChecked, LastError,
+	// and BacklogScanComplete above summarize them.
+	Links []ChannelLink `json:"links,omitempty"`
 }
 
-// Video represents a specific YouTube video to monitor.
+// Video represents a specific video to monitor.
 type Video struct {
 	ID               string            `json:"id"`
 	URL              string            `json:"url"`
@@ -284,13 +285,13 @@ func nullToTime(s sql.NullString) time.Time {
 	return t
 }
 
-// resolveChannelPK looks up the internal synthetic PK for a channel given its
-// YouTube-native canonical channel ID (e.g. "UC...").
+// resolveChannelPK looks up the internal synthetic PK for a channel given the
+// ID of any of its links (e.g. "UC..." or "patreon-123").
 func resolveChannelPK(q queryer, sourceChannelID string) (int64, bool, error) {
 	var id int64
 	err := q.QueryRow(
 		`SELECT channel_id FROM channel_sources WHERE source_id = ? AND source_channel_id = ?`,
-		sourceYouTube, sourceChannelID,
+		sourceIDFor(sourceChannelID), sourceChannelID,
 	).Scan(&id)
 	if err == sql.ErrNoRows {
 		return 0, false, nil
@@ -301,13 +302,13 @@ func resolveChannelPK(q queryer, sourceChannelID string) (int64, bool, error) {
 	return id, true, nil
 }
 
-// resolveVideoPK looks up the internal synthetic PK for a video given its YouTube-native
-// video ID.
+// resolveVideoPK looks up the internal synthetic PK for a video given its ID on
+// any source.
 func resolveVideoPK(q queryer, sourceVideoID string) (int64, bool, error) {
 	var id int64
 	err := q.QueryRow(
 		`SELECT video_id FROM video_sources WHERE source_id = ? AND source_video_id = ?`,
-		sourceYouTube, sourceVideoID,
+		sourceIDFor(sourceVideoID), sourceVideoID,
 	).Scan(&id)
 	if err == sql.ErrNoRows {
 		return 0, false, nil

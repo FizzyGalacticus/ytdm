@@ -14,7 +14,7 @@ func (s *Storage) HasVideo(id string) bool {
 		SELECT 1 FROM individual_video_tracking ivt
 		JOIN video_sources vs ON vs.video_id = ivt.video_id
 		WHERE vs.source_id = ? AND vs.source_video_id = ?
-	)`, sourceYouTube, id).Scan(&exists)
+	)`, sourceIDFor(id), id).Scan(&exists)
 	return err == nil && exists
 }
 
@@ -45,7 +45,7 @@ func (s *Storage) AddVideo(video Video) error {
 func (s *Storage) RemoveVideo(id string) error {
 	res, err := s.db.Exec(`DELETE FROM videos WHERE id = (
 		SELECT video_id FROM video_sources WHERE source_id = ? AND source_video_id = ?
-	) AND id IN (SELECT video_id FROM individual_video_tracking)`, sourceYouTube, id)
+	) AND id IN (SELECT video_id FROM individual_video_tracking)`, sourceIDFor(id), id)
 	if err != nil {
 		return err
 	}
@@ -59,7 +59,7 @@ func (s *Storage) RemoveVideo(id string) error {
 func (s *Storage) UpdateVideoLastChecked(id string, t time.Time) error {
 	_, err := s.db.Exec(`UPDATE videos SET last_checked = ? WHERE id = (
 		SELECT video_id FROM video_sources WHERE source_id = ? AND source_video_id = ?
-	) AND id IN (SELECT video_id FROM individual_video_tracking)`, timeToNull(t), sourceYouTube, id)
+	) AND id IN (SELECT video_id FROM individual_video_tracking)`, timeToNull(t), sourceIDFor(id), id)
 	return err
 }
 
@@ -96,7 +96,7 @@ func (s *Storage) UpdateVideo(id string, retentionDays int, disablePruning bool,
 func (s *Storage) UpdateVideoUploaderInfo(id, uploader, uploaderID string) error {
 	_, err := s.db.Exec(`UPDATE video_sources SET uploader_name = ?, uploader_source_channel_id = ?
 		WHERE source_id = ? AND source_video_id = ?`,
-		strings.TrimSpace(uploader), strings.TrimSpace(uploaderID), sourceYouTube, id)
+		strings.TrimSpace(uploader), strings.TrimSpace(uploaderID), sourceIDFor(id), id)
 	return err
 }
 
@@ -105,7 +105,7 @@ func (s *Storage) SetVideoError(id string, errMsg string) error {
 	_, err := s.db.Exec(`UPDATE videos SET last_error = ?, last_error_time = ? WHERE id = (
 		SELECT video_id FROM video_sources WHERE source_id = ? AND source_video_id = ?
 	) AND id IN (SELECT video_id FROM individual_video_tracking)`,
-		errMsg, timeToNull(time.Now()), sourceYouTube, id)
+		errMsg, timeToNull(time.Now()), sourceIDFor(id), id)
 	return err
 }
 
@@ -113,7 +113,7 @@ func (s *Storage) SetVideoError(id string, errMsg string) error {
 func (s *Storage) ClearVideoError(id string) error {
 	_, err := s.db.Exec(`UPDATE videos SET last_error = '', last_error_time = NULL WHERE id = (
 		SELECT video_id FROM video_sources WHERE source_id = ? AND source_video_id = ?
-	) AND id IN (SELECT video_id FROM individual_video_tracking)`, sourceYouTube, id)
+	) AND id IN (SELECT video_id FROM individual_video_tracking)`, sourceIDFor(id), id)
 	return err
 }
 

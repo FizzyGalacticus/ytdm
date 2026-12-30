@@ -195,26 +195,8 @@ func (api *APIServer) addChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Resolve canonical channel ID (UC...) so RSS lookups work for @handle URLs.
-	if channel.URL != "" {
-		if extractedID, err := extractChannelID(channel.URL); err == nil && strings.HasPrefix(extractedID, "UC") {
-			channel.ID = extractedID
-		} else {
-			downloader := NewDownloader(api.config)
-			resolvedID, resolveErr := downloader.ResolveChannelID(channel.URL)
-			if resolveErr == nil && resolvedID != "" {
-				channel.ID = resolvedID
-			} else if channel.ID == "" {
-				channel.ID = extractIDFromURL(channel.URL)
-				if resolveErr != nil {
-					log.Printf("Warning: failed to resolve canonical channel ID for %s, using fallback id %s: %v", channel.URL, channel.ID, resolveErr)
-				}
-			}
-		}
-	}
-
-	if channel.ID == "" {
-		api.sendError(w, http.StatusBadRequest, "Could not determine channel ID from URL")
+	if err := resolveNewChannelLinks(NewDownloader(api.config), &channel); err != nil {
+		api.sendError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -291,20 +273,21 @@ func (api *APIServer) handleChannelByID(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Handle channel links: POST /api/channels/{id}/links, DELETE /api/channels/{id}/links/{source}
+	if len(parts) >= 5 && parts[4] == "links" {
+		source := ""
+		if len(parts) >= 6 {
+			source = parts[5]
+		}
+		api.handleChannelLinks(w, r, id, source)
+		return
+	}
+
 	switch r.Method {
 	case http.MethodDelete:
-		var target *storage.Channel
-		for _, ch := range api.storage.GetChannels() {
-			if ch.ID == id {
-				c := ch
-				target = &c
-				break
-			}
-		}
-
-		if target != nil {
+		if target, ok := api.storage.GetChannel(id); ok {
 			downloader := NewDownloader(api.config)
-			if err := downloader.RemoveChannelResources(*target); err != nil {
+			if err := downloader.RemoveChannelResources(target); err != nil {
 				api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to remove channel resources: %v", err))
 				return
 			}
@@ -385,21 +368,14 @@ func (api *APIServer) updateChannel(w http.ResponseWriter, r *http.Request, id s
 // handleManualFeedVideoDownload triggers a manual download for a specific feed video.
 // The download runs asynchronously; a 200 response means the job was queued.
 func (api *APIServer) handleManualFeedVideoDownload(w http.ResponseWriter, r *http.Request, channelID, videoID string) {
-	var targetChannel *storage.Channel
-	for _, ch := range api.storage.GetChannels() {
-		if ch.ID == channelID {
-			c := ch
-			targetChannel = &c
-			break
-		}
-	}
-	if targetChannel == nil {
+	ch, ok := api.storage.GetChannel(channelID)
+	if !ok {
 		api.sendError(w, http.StatusNotFound, "Channel not found")
 		return
 	}
 
 	var feedVideo *storage.FeedVideo
-	for _, fv := range targetChannel.FeedVideos {
+	for _, fv := range ch.FeedVideos {
 		if fv.ID == videoID {
 			v := fv
 			feedVideo = &v
@@ -411,7 +387,6 @@ func (api *APIServer) handleManualFeedVideoDownload(w http.ResponseWriter, r *ht
 		return
 	}
 
-	ch := *targetChannel
 	fv := *feedVideo
 	tracked := ActiveDownload{VideoID: fv.ID, Title: fv.Title, ScopeType: "channel", ScopeID: ch.ID, ScopeName: ch.Name, Manual: true}
 	if !downloads.Start(tracked) {
@@ -424,7 +399,7 @@ func (api *APIServer) handleManualFeedVideoDownload(w http.ResponseWriter, r *ht
 		result, err := dl.DownloadVideoWithOptions(fv.URL, fv.ID, ch.Name, ch.VideoQuality, ch.VideoFormat, true, false, downloadOptionsFor(fv.ID))
 		if err != nil {
 			logScopef("channel", ch.ID, ch.Name, "Manual download failed for video %s: %v", fv.ID, err)
-			if setErr := api.storage.SetChannelError(ch.ID, fmt.Sprintf("Manual download of %q failed: %v", fv.Title, err)); setErr != nil {
+			if setErr := api.storage.SetChannelVideoError(ch.ID, fv.ID, fmt.Sprintf("Manual download of %q failed: %v", fv.Title, err)); setErr != nil {
 				log.Printf("Failed to set channel error after manual download failure: %v", setErr)
 			}
 			return
@@ -459,17 +434,13 @@ func (api *APIServer) handleManualFeedVideoDownload(w http.ResponseWriter, r *ht
 // or re-surfaced by future RSS scans.
 func (api *APIServer) handleDismissFeedVideo(w http.ResponseWriter, r *http.Request, channelID, videoID string) {
 	var feedVideo *storage.FeedVideo
-	for _, ch := range api.storage.GetChannels() {
-		if ch.ID != channelID {
-			continue
-		}
+	if ch, ok := api.storage.GetChannel(channelID); ok {
 		for _, fv := range ch.FeedVideos {
 			if fv.ID == videoID {
 				v := fv
 				feedVideo = &v
 			}
 		}
-		break
 	}
 	if feedVideo == nil {
 		api.sendError(w, http.StatusNotFound, "Feed video not found")
@@ -652,11 +623,9 @@ func (api *APIServer) handleConvertToChannel(w http.ResponseWriter, r *http.Requ
 				log.Printf("Warning: failed to remove video entry %s during convert-to-channel merge: %v", videoID, err)
 			}
 		}
-		for _, ch := range api.storage.GetChannels() {
-			if ch.ID == channelID {
-				api.sendSuccess(w, ch)
-				return
-			}
+		if ch, ok := api.storage.GetChannel(channelID); ok {
+			api.sendSuccess(w, ch)
+			return
 		}
 		api.sendSuccess(w, map[string]string{"id": channelID})
 		return
@@ -875,13 +844,11 @@ func (api *APIServer) addVideoUnderTrackedChannel(w http.ResponseWriter, video s
 	}
 
 	var channelName, quality, format string
-	for _, ch := range api.storage.GetChannels() {
-		if ch.ID == channelID {
-			channelName = ch.Name
-			quality = ch.VideoQuality
-			format = ch.VideoFormat
-			break
-		}
+	if ch, ok := api.storage.GetChannel(channelID); ok {
+		channelID = ch.ID
+		channelName = ch.Name
+		quality = ch.VideoQuality
+		format = ch.VideoFormat
 	}
 
 	publishTime := time.Time{}
@@ -922,7 +889,7 @@ func (api *APIServer) addVideoUnderTrackedChannel(w http.ResponseWriter, video s
 		result, err := dl.DownloadVideoWithOptions(feedVideo.URL, feedVideo.ID, channelName, quality, format, true, false, downloadOptionsFor(feedVideo.ID))
 		if err != nil {
 			logScopef("channel", channelID, channelName, "Manually added video download failed for %s: %v", feedVideo.ID, err)
-			if setErr := api.storage.SetChannelError(channelID, fmt.Sprintf("Manual add-video download of %q failed: %v", feedVideo.Title, err)); setErr != nil {
+			if setErr := api.storage.SetChannelVideoError(channelID, feedVideo.ID, fmt.Sprintf("Manual add-video download of %q failed: %v", feedVideo.Title, err)); setErr != nil {
 				log.Printf("Failed to set channel error after manual add-video download failure: %v", setErr)
 			}
 			return

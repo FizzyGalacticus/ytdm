@@ -30,6 +30,7 @@ Primary runtime artifacts:
 - `config.go`: config model and load/save behavior
 - `storage/`: persistent data/state management for both SQLite and PostgreSQL
 - `database.go`: backend selection from env vars and the `ytdm migrate-db` command
+- `channel_links.go`: resolving YouTube/Patreon channel URLs and the channel link endpoints
 - `notify.go`: webhook notifications (event types, ntfy and JSON delivery, templates)
 - `scheduler.go`: periodic jobs
 - `downloader.go`: `yt-dlp` interaction and download flow
@@ -103,9 +104,15 @@ Primary runtime artifacts:
 - `ReconcileDownloadedVideos` removes orphaned downloaded-video entries whose files are missing
 - Channel records are durable and not auto-removed as "expired"
 
+10. Channel links and sources (`storage/sources.go`):
+- A channel has at most one link per source (`channel_sources`). Settings belong to the channel; last checked, last error and the backlog scan belong to the link, so pass the link's ID to those storage calls. Any link's ID finds the channel
+- `Channel.ID` is the YouTube link's ID when there is one, so it changes when that link is added or removed
+- Patreon IDs are always stored as `patreon-<number>` (`patreon-<post>-<n>` for one video of several in a post). Match files to videos with `storage.FileNameHasVideoID`, never `strings.Contains`: a bare number can match a date or a longer ID
+- `videos.primary_source_id` is the source whose copy is downloaded and whose ID names the files
+
 ## API Surface (high level)
 
-- Channels: `GET/POST/DELETE /api/channels`
+- Channels: `GET/POST/DELETE /api/channels`, `POST /api/channels/{id}/links`, `DELETE /api/channels/{id}/links/{source}`
 - Videos: `GET/POST/DELETE /api/videos`
 - Config: `GET/PUT /api/config`
 - Cookies: `POST /api/cookies`, `POST /api/cookies/clear`

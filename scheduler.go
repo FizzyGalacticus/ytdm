@@ -193,7 +193,7 @@ func executeChannelVideoDownload(ctx context.Context, req DownloadRequest, store
 	result, err := downloader.DownloadVideoWithOptions(req.VideoURL, req.VideoID, req.ChannelName, req.Quality, req.Format, req.DownloadShorts, true, downloadOptionsFor(req.VideoID))
 	if err != nil {
 		logScopef("channel", req.ChannelID, req.ChannelName, "Download failed for video %s (%s): %v", req.VideoID, req.VideoTitle, err)
-		_ = store.SetChannelError(req.ChannelID, fmt.Sprintf("download failed for %s: %v", req.VideoID, err))
+		_ = store.SetChannelVideoError(req.ChannelID, req.VideoID, fmt.Sprintf("download failed for %s: %v", req.VideoID, err))
 		notifyChannelEvent(downloader.config, store, NotificationEvent{
 			Event: EventDownloadFailed, ChannelID: req.ChannelID, ChannelName: req.ChannelName,
 			VideoID: req.VideoID, Title: req.VideoTitle, PublishDate: req.PublishTime,
@@ -229,7 +229,7 @@ func executeChannelVideoDownload(ctx context.Context, req DownloadRequest, store
 	if result != nil && result.ChannelIcon != "" {
 		_ = store.SetChannelThumbnailIfEmpty(req.ChannelID, result.ChannelIcon)
 	}
-	_ = store.ClearChannelError(req.ChannelID)
+	_ = store.ClearChannelVideoError(req.ChannelID, req.VideoID)
 	logScopef("channel", req.ChannelID, req.ChannelName, "Downloaded video %s (%s)", req.VideoID, req.VideoTitle)
 
 	ev := downloadedEvent(result, req.VideoID, req.VideoTitle, req.PublishTime)
@@ -419,7 +419,7 @@ func runChannelMonitor(ctx context.Context, channelID string, config *Config, st
 	}
 }
 
-// channelNeedsInitialBacklogScan reports whether ch has never successfully completed a
+// channelNeedsInitialBacklogScan reports whether link has never successfully completed a
 // feed scan before, in which case discovery should use the wide cutoff-based window
 // instead of the narrower retention-based one. This is deliberately based on
 // BacklogScanComplete (stamped once, only after a scan succeeds, never reverts) rather
@@ -431,30 +431,18 @@ func runChannelMonitor(ctx context.Context, channelID string, config *Config, st
 //   - LastChecked: it is stamped on every scan attempt, including failed ones, so using
 //     it here would let a transient RSS/yt-dlp failure on a channel's very first scan
 //     permanently burn the one-time wide-window opportunity before it ever succeeded.
-func channelNeedsInitialBacklogScan(ch storage.Channel) bool {
-	return !ch.BacklogScanComplete
+func channelNeedsInitialBacklogScan(link storage.ChannelLink) bool {
+	return !link.BacklogScanComplete
 }
 
-// checkAndQueueChannel performs one feed-check cycle for channelID: fetches new videos,
-// updates FeedVideos in storage, and sends DownloadRequests to downloadQueue.
+// checkAndQueueChannel performs one feed-check cycle for channelID: each of its links is
+// checked for new videos, then retention cleanup runs once if any check succeeded.
 // Returns false only when the channel no longer exists in storage.
 func checkAndQueueChannel(ctx context.Context, channelID string, store *storage.Storage, downloader *Downloader, downloadQueue chan<- DownloadRequest) bool {
 	ch, ok := store.GetChannel(channelID)
 	if !ok {
 		return false
 	}
-
-	effectiveRetention := EffectiveRetentionDays(ch.RetentionDays, getDefaultRetentionDays(downloader))
-	logScopef("channel", ch.ID, ch.Name, "Processing channel: %s (retention: %d days)", ch.Name, effectiveRetention)
-
-	defer func() {
-		if ctx.Err() != nil {
-			return
-		}
-		if err := store.UpdateChannelLastChecked(ch.ID, time.Now()); err != nil {
-			logScopef("channel", ch.ID, ch.Name, "Failed to update channel last checked time: %v", err)
-		}
-	}()
 
 	// Lazy-populate channel thumbnail from existing info.json files if not yet set.
 	if ch.ThumbnailURL == "" {
@@ -465,11 +453,48 @@ func checkAndQueueChannel(ctx context.Context, channelID string, store *storage.
 		}
 	}
 
+	checked := false
+	for _, link := range ch.Links {
+		if ctx.Err() != nil {
+			return true
+		}
+		if link.Source != siteYouTube {
+			continue
+		}
+		if checkAndQueueChannelLink(ctx, ch, link, store, downloader, downloadQueue) {
+			checked = true
+		}
+	}
+	if !store.HasChannel(ch.ID) {
+		return false
+	}
+	if checked {
+		doChannelCleanup(ctx, ch, store, downloader)
+	}
+	return true
+}
+
+// checkAndQueueChannelLink checks one of a channel's links: it fetches new videos, updates
+// FeedVideos in storage, and sends DownloadRequests to downloadQueue. It reports whether
+// the check succeeded.
+func checkAndQueueChannelLink(ctx context.Context, ch storage.Channel, link storage.ChannelLink, store *storage.Storage, downloader *Downloader, downloadQueue chan<- DownloadRequest) bool {
+	effectiveRetention := EffectiveRetentionDays(ch.RetentionDays, getDefaultRetentionDays(downloader))
+	logScopef("channel", ch.ID, ch.Name, "Processing channel: %s on %s (retention: %d days)", ch.Name, siteLabel(link.Source), effectiveRetention)
+
+	defer func() {
+		if ctx.Err() != nil {
+			return
+		}
+		if err := store.UpdateChannelLastChecked(link.ID, time.Now()); err != nil {
+			logScopef("channel", ch.ID, ch.Name, "Failed to update channel last checked time: %v", err)
+		}
+	}()
+
 	// Discovery window: for a channel that has never been scanned before, with a cutoff
 	// date set, use the cutoff so the initial backlog is fetched. For channels that have
 	// been scanned at least once, use max(cutoff, retention) so the window stays bounded.
 	var since time.Time
-	isNewChannel := channelNeedsInitialBacklogScan(ch)
+	isNewChannel := channelNeedsInitialBacklogScan(link)
 	if isNewChannel && !ch.CutoffDate.IsZero() {
 		since = NormalizeToUTC(ch.CutoffDate).Add(-time.Second)
 	} else {
@@ -489,7 +514,7 @@ func checkAndQueueChannel(ctx context.Context, channelID string, store *storage.
 		// cutoff), a video whose pruned-memory was trimmed under the old, narrower
 		// window could resurface via RSS and actually be re-downloaded. Since retention
 		// is user-editable at any time, pruned/downloaded rows must remain permanent.
-		if err := store.PruneFeedVideos(ch.ID, since); err != nil {
+		if err := store.PruneFeedVideos(link.ID, since); err != nil {
 			logScopef("channel", ch.ID, ch.Name, "Failed to prune feed videos: %v", err)
 		}
 	}
@@ -500,13 +525,13 @@ func checkAndQueueChannel(ctx context.Context, channelID string, store *storage.
 	var allFeedVideos []VideoInfo
 	feedSource := "rss"
 	var feedErr error
-	allFeedVideos, feedErr = downloader.GetChannelVideosFromRSS(ch.ID, ch.URL, since)
+	allFeedVideos, feedErr = downloader.GetChannelVideosFromRSS(link.ID, link.URL, since)
 	if feedErr != nil {
 		logScopef("channel", ch.ID, ch.Name, "RSS feed unavailable (%v), using channel listing", feedErr)
 		feedSource = "channel listing"
 		var stats ChannelListingStats
 		allFeedVideos, stats, feedErr = downloader.GetChannelVideosFromListing(
-			channelListingURL(ch),
+			channelListingURL(link),
 			since,
 			ch.DownloadShorts,
 			pendingFeedVideos(store, ch.ID),
@@ -517,19 +542,19 @@ func checkAndQueueChannel(ctx context.Context, channelID string, store *storage.
 		}
 	}
 	if feedErr != nil {
-		_ = store.SetChannelError(ch.ID, feedErr.Error())
+		_ = store.SetChannelError(link.ID, feedErr.Error())
 		notifyChannelEvent(downloader.config, store, NotificationEvent{
 			Event: EventChannelCheckFailed, ChannelID: ch.ID, ChannelName: ch.Name,
-			ChannelURL: ch.URL, ChannelThumbnailURL: ch.ThumbnailURL,
+			ChannelURL: link.URL, ChannelThumbnailURL: ch.ThumbnailURL,
 			Error: firstLines(feedErr.Error(), 3, 400),
-		}, EventChannelCheckFailed+":"+ch.ID)
-		return true
+		}, EventChannelCheckFailed+":"+link.ID)
+		return false
 	}
 
 	// The feed fetch succeeded (regardless of what it found), so the one-time wide
 	// backlog window has served its purpose and should not reopen on later scans.
 	if isNewChannel {
-		if err := store.MarkChannelBacklogScanComplete(ch.ID); err != nil {
+		if err := store.MarkChannelBacklogScanComplete(link.ID); err != nil {
 			logScopef("channel", ch.ID, ch.Name, "Failed to mark backlog scan complete: %v", err)
 		}
 	}
@@ -611,8 +636,7 @@ func checkAndQueueChannel(ctx context.Context, channelID string, store *storage.
 	}
 
 	if len(videosToDownload) == 0 {
-		_ = store.ClearChannelError(ch.ID)
-		doChannelCleanup(ctx, ch, store, downloader)
+		_ = store.ClearChannelError(link.ID)
 		return true
 	}
 
@@ -629,7 +653,6 @@ func checkAndQueueChannel(ctx context.Context, channelID string, store *storage.
 	if ch.SkipAutoDownload {
 		logScopef("channel", ch.ID, ch.Name, "Auto-download disabled: %d video(s) tracked in feed, skipping download", len(videosToDownload))
 		notifyNewPendingVideos(downloader.config, store, ch, newPending)
-		doChannelCleanup(ctx, ch, store, downloader)
 		return true
 	}
 
@@ -664,19 +687,18 @@ func checkAndQueueChannel(ctx context.Context, channelID string, store *storage.
 		}
 	}
 
-	_ = store.ClearChannelError(ch.ID)
-	doChannelCleanup(ctx, ch, store, downloader)
+	_ = store.ClearChannelError(link.ID)
 	return true
 }
 
 // channelListingURL is the channel's root page, which lists every tab (Videos, Live,
 // Shorts). The canonical /channel/UC... form is used when known, since a stored URL may
 // point at a single tab or a handle.
-func channelListingURL(ch storage.Channel) string {
-	if channelID, err := resolveRSSChannelID(ch.ID, ch.URL); err == nil {
+func channelListingURL(link storage.ChannelLink) string {
+	if channelID, err := resolveRSSChannelID(link.ID, link.URL); err == nil {
 		return "https://www.youtube.com/channel/" + channelID
 	}
-	return ch.URL
+	return link.URL
 }
 
 // pendingFeedVideos returns the channel's discovered-but-not-downloaded videos, keyed by
@@ -824,6 +846,16 @@ func doVideoCleanup(ctx context.Context, vid storage.Video, store *storage.Stora
 	return false
 }
 
+// channelWorkerKey identifies a channel's monitor. It covers the links, so adding or
+// removing one restarts the monitor and a new link is checked right away.
+func channelWorkerKey(ch storage.Channel) string {
+	key := ch.ID
+	for _, link := range ch.Links {
+		key += "|" + link.ID
+	}
+	return key
+}
+
 // RunScheduler starts the per-channel and per-video monitor goroutines and the download
 // worker. It detects channel/video additions and deletions and starts or cancels the
 // corresponding goroutines in response.
@@ -860,10 +892,11 @@ func RunScheduler(ctx context.Context, config *Config, store *storage.Storage) {
 		// Start goroutines for newly-added channels.
 		current := make(map[string]bool, len(channels))
 		for _, ch := range channels {
-			current[ch.ID] = true
-			if _, exists := channelWorkers[ch.ID]; !exists {
+			key := channelWorkerKey(ch)
+			current[key] = true
+			if _, exists := channelWorkers[key]; !exists {
 				cctx, cancel := context.WithCancel(ctx)
-				channelWorkers[ch.ID] = workerEntry{cancel}
+				channelWorkers[key] = workerEntry{cancel}
 				wg.Add(1)
 				go func(id string) {
 					defer wg.Done()
@@ -872,10 +905,10 @@ func RunScheduler(ctx context.Context, config *Config, store *storage.Storage) {
 			}
 		}
 		// Cancel goroutines for deleted channels.
-		for id, e := range channelWorkers {
-			if !current[id] {
+		for key, e := range channelWorkers {
+			if !current[key] {
 				e.cancel()
-				delete(channelWorkers, id)
+				delete(channelWorkers, key)
 			}
 		}
 	}
@@ -954,7 +987,7 @@ func normalizeChannelVideoURL(videoIDOrURL string) string {
 	if strings.HasPrefix(trimmed, "http://") || strings.HasPrefix(trimmed, "https://") {
 		return trimmed
 	}
-	return "https://www.youtube.com/watch?v=" + trimmed
+	return storage.VideoURL(trimmed)
 }
 
 func extractYouTubeVideoID(videoIDOrURL string) string {

@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 )
 
@@ -33,7 +32,7 @@ func (s *Storage) MarkVideoAsDownloaded(containerID, videoID, videoTitle string,
 			JOIN video_sources vs ON vs.video_id = v.id
 			JOIN channel_videos cv ON cv.video_id = v.id
 			WHERE vs.source_id = ? AND vs.source_video_id = ? AND cv.channel_id = ?`,
-			sourceYouTube, videoID, channelPK).Scan(&existingPK, &status)
+			sourceIDFor(videoID), videoID, channelPK).Scan(&existingPK, &status)
 		switch {
 		case err == sql.ErrNoRows:
 			if _, err := insertChannelVideo(tx, channelPK, importVideoRow{
@@ -47,8 +46,9 @@ func (s *Storage) MarkVideoAsDownloaded(containerID, videoID, videoTitle string,
 		case status == "downloaded":
 			return nil // already marked
 		default:
-			if _, err := tx.Exec(`UPDATE videos SET status = 'downloaded', download_date = ?, title = ?, publish_date = ? WHERE id = ?`,
-				timeToNull(time.Now().UTC()), videoTitle, timeToNull(publishDate), existingPK); err != nil {
+			// The copy just downloaded names the files from here on.
+			if _, err := tx.Exec(`UPDATE videos SET status = 'downloaded', download_date = ?, title = ?, publish_date = ?, primary_source_id = ? WHERE id = ?`,
+				timeToNull(time.Now().UTC()), videoTitle, timeToNull(publishDate), sourceIDFor(videoID), existingPK); err != nil {
 				return err
 			}
 		}
@@ -77,7 +77,7 @@ func (s *Storage) MarkVideoAsDownloaded(containerID, videoID, videoTitle string,
 	}
 	if videoID != containerID {
 		if _, err := tx.Exec(`UPDATE video_sources SET source_video_id = ? WHERE video_id = ? AND source_id = ?`,
-			videoID, videoPK, sourceYouTube); err != nil {
+			videoID, videoPK, sourceIDFor(containerID)); err != nil {
 			return err
 		}
 	}
@@ -94,7 +94,7 @@ func (s *Storage) IsVideoDownloaded(containerID, videoID string) bool {
 			JOIN video_sources vs ON vs.video_id = v.id
 			JOIN channel_videos cv ON cv.video_id = v.id
 			WHERE vs.source_id = ? AND vs.source_video_id = ? AND cv.channel_id = ?`,
-			sourceYouTube, videoID, channelPK).Scan(&status)
+			sourceIDFor(videoID), videoID, channelPK).Scan(&status)
 		if err != nil {
 			return false
 		}
@@ -135,7 +135,7 @@ func (s *Storage) RemoveDownloadedVideo(containerID, videoID string) error {
 			JOIN video_sources vs ON vs.video_id = v.id
 			JOIN channel_videos cv ON cv.video_id = v.id
 			WHERE vs.source_id = ? AND vs.source_video_id = ? AND cv.channel_id = ? AND v.status = 'downloaded'`,
-			sourceYouTube, videoID, channelPK).Scan(&videoPK)
+			sourceIDFor(videoID), videoID, channelPK).Scan(&videoPK)
 		if err == sql.ErrNoRows {
 			return nil // video not found in list
 		}
@@ -283,7 +283,7 @@ func (s *Storage) UpdateChannelDownloadedVideoPruning(channelID, videoID string,
 	res, err := s.db.Exec(`UPDATE videos SET disable_pruning = ? WHERE id = (
 		SELECT video_id FROM video_sources WHERE source_id = ? AND source_video_id = ?
 	) AND id IN (SELECT video_id FROM channel_videos WHERE channel_id = ?) AND status = 'downloaded'`,
-		disablePruning, sourceYouTube, videoID, channelPK)
+		disablePruning, sourceIDFor(videoID), videoID, channelPK)
 	if err != nil {
 		return err
 	}
@@ -357,8 +357,8 @@ func (s *Storage) ReconcileDownloadedVideos(downloadDir string, channelDirName f
 		stalePKs, err := staleDownloadedVideoPKs(tx, `SELECT v.id, vs.source_video_id FROM videos v
 			JOIN video_sources vs ON vs.video_id = v.id
 			JOIN channel_videos cv ON cv.video_id = v.id
-			WHERE cv.channel_id = ? AND v.status = 'downloaded' AND vs.source_id = ?`,
-			channelFileNames, c.pk, sourceYouTube)
+			WHERE cv.channel_id = ? AND v.status = 'downloaded' AND vs.source_id = v.primary_source_id`,
+			channelFileNames, c.pk)
 		if err != nil {
 			return err
 		}
@@ -377,8 +377,8 @@ func (s *Storage) ReconcileDownloadedVideos(downloadDir string, channelDirName f
 	staleStandalonePKs, err := staleDownloadedVideoPKs(tx, `SELECT v.id, vs.source_video_id FROM videos v
 		JOIN video_sources vs ON vs.video_id = v.id
 		JOIN individual_video_tracking ivt ON ivt.video_id = v.id
-		WHERE v.status = 'downloaded' AND vs.source_id = ?`,
-		globalFileNames, sourceYouTube)
+		WHERE v.status = 'downloaded' AND vs.source_id = v.primary_source_id`,
+		globalFileNames)
 	if err != nil {
 		return err
 	}
@@ -413,11 +413,8 @@ func staleDownloadedVideoPKs(tx *dbTx, query string, fileNames []string, args ..
 }
 
 func hasFileContainingID(fileNames []string, videoID string) bool {
-	if videoID == "" {
-		return false
-	}
 	for _, name := range fileNames {
-		if strings.Contains(name, videoID) {
+		if FileNameHasVideoID(name, videoID) {
 			return true
 		}
 	}

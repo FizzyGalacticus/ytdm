@@ -184,11 +184,8 @@ func MigrateExpiredDownloadsToPruned(config *Config, store *storage.Storage) int
 }
 
 func hasFileContainingID(fileNames []string, videoID string) bool {
-	if videoID == "" {
-		return false
-	}
 	for _, name := range fileNames {
-		if strings.Contains(name, videoID) {
+		if storage.FileNameHasVideoID(name, videoID) {
 			return true
 		}
 	}

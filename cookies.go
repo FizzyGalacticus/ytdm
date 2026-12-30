@@ -8,12 +8,14 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"ytdm/storage"
 )
 
 // Sites ytdm downloads from. The keys are used in API payloads and cookie files.
 const (
-	siteYouTube = "youtube"
-	sitePatreon = "patreon"
+	siteYouTube = storage.SourceYouTube
+	sitePatreon = storage.SourcePatreon
 )
 
 const (

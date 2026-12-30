@@ -126,6 +126,8 @@ Pruning is based on download age (`now - retention_days`), with per-entry No Pru
 Channel cutoff date is used for channel discovery eligibility and does not trigger pruning by publish date.
 For channel entries, videos already downloaded and later pruned are tracked in persistence to prevent re-download loops.
 
+A channel can have a YouTube link, a Patreon link, or both. Everything found through either link goes into the same channel and download folder, and the channel's settings apply to both. Each link is checked on its own, so an error on one doesn't hold up the other, and a link added later gets its own scan back to the cutoff date. Add or remove links with the channel's **Edit** button.
+
 How new channel videos are found:
 
 - ytdm first asks YouTube's RSS feed for the channel (one cheap request).
@@ -312,6 +314,8 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 ### Channels
 - `GET /api/channels` - List all channels
 - `POST /api/channels` - Add a channel
+- `POST /api/channels/{id}/links` - Add a link to a channel: `{"url": "https://www.patreon.com/creator"}`
+- `DELETE /api/channels/{id}/links/{source}` - Remove a channel's `youtube` or `patreon` link. Its downloaded videos are kept, and its pending ones are dropped
 - `DELETE /api/channels/{id}` - Remove a channel
 
 ### Videos
@@ -447,6 +451,8 @@ docker build -t ytdm:latest --no-cache .
   }
   ```
   - `cutoff_date` (optional): Don't download videos published before this date
+  - `links` (optional, instead of or along with `url`): `[{"url": "https://youtube.com/@channelname"}, {"url": "https://www.patreon.com/creator"}]`, at most one per site
+- `POST /api/channels/{id}/links` and `DELETE /api/channels/{id}/links/{source}` - Add or remove a link
 - `DELETE /api/channels/{id}` - Remove a channel
 
 ### Videos

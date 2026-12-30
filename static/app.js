@@ -424,6 +424,48 @@ async function loadStatus() {
     }
 }
 
+// The sites a channel can be linked to. Patreon IDs carry a "patreon-" prefix.
+const SOURCES = {
+    youtube: { label: 'YouTube', icon: 'bi-youtube' },
+    patreon: { label: 'Patreon', icon: 'bi-p-circle-fill' },
+};
+
+function sourceForID(id) {
+    return /^patreon-\d+(-\d+)?$/.test(id || '') ? 'patreon' : 'youtube';
+}
+
+function videoPageURL(id) {
+    if (sourceForID(id) === 'patreon') {
+        return `https://www.patreon.com/posts/${id.split('-')[1]}`;
+    }
+    return `https://www.youtube.com/watch?v=${encodeURIComponent(id)}`;
+}
+
+function videoPageLink(id) {
+    const source = SOURCES[sourceForID(id)];
+    return `<a href="${attr(videoPageURL(id))}" target="_blank" rel="noopener" class="btn btn-outline-primary btn-sm me-1" title="Open on ${source.label}">
+                <i class="bi ${source.icon}"></i>
+            </a>`;
+}
+
+function sourceInfo(source) {
+    return SOURCES[source] || { label: source, icon: 'bi-link-45deg' };
+}
+
+// A channel's links; an ID and URL alone count as one.
+function channelLinks(ch) {
+    return (ch.links && ch.links.length) ? ch.links : [{ source: sourceForID(ch.id), id: ch.id, url: ch.url, last_checked: ch.last_checked }];
+}
+
+function renderChannelLink(link) {
+    const source = sourceInfo(link.source);
+    const failed = link.last_error ? ' <i class="bi bi-exclamation-circle text-danger" title="Last check or download failed"></i>' : '';
+    return `<div>
+                <i class="bi ${source.icon} me-1" title="${attr(source.label)}"></i><small class="text-muted">${escapeHtml(link.url)}</small>${failed}
+                <span class="last-checked ms-2">Last checked: ${formatDate(link.last_checked)}</span>
+            </div>`;
+}
+
 // Load channels
 async function loadChannels() {
     try {
@@ -437,7 +479,7 @@ async function loadChannels() {
             const allChannels = (data.data || []).slice().sort((a, b) =>
                 (a.name || '').localeCompare((b.name || ''), undefined, { sensitivity: 'base' })
             );
-            _trackedChannelIDs = new Set(allChannels.map(ch => ch.id).filter(Boolean));
+            _trackedChannelIDs = new Set(allChannels.flatMap(ch => channelLinks(ch).map(link => link.id)).filter(Boolean));
             _feedVideoLookup = {};
             _channelsByID = {};
             for (const ch of allChannels) {
@@ -518,9 +560,7 @@ async function loadChannels() {
                                         <div class="small text-muted">Published: ${formatDate(fv.published_at)}</div>
                                     </div>
                                     <div class="ms-2">
-                                        <a href="https://www.youtube.com/watch?v=${fv.id}" target="_blank" class="btn btn-outline-primary btn-sm me-1" title="Watch on YouTube">
-                                            <i class="bi bi-youtube"></i>
-                                        </a>
+                                        ${videoPageLink(fv.id)}
                                         <button class="btn btn-success btn-sm me-1" onclick="downloadFeedVideo('${ch.id}', '${fv.id}')" title="Download this video now">
                                             <i class="bi bi-download"></i> Download
                                         </button>
@@ -542,9 +582,7 @@ async function loadChannels() {
                                     <div class="small text-muted">Downloaded: ${formatDate(video.download_date)}</div>
                                 </div>
                                 <div class="ms-2">
-                                    <a href="https://www.youtube.com/watch?v=${video.id}" target="_blank" class="btn btn-outline-primary btn-sm me-1">
-                                        <i class="bi bi-youtube"></i>
-                                    </a>
+                                    ${videoPageLink(video.id)}
                                     <button class="btn btn-sm ${video.disable_pruning ? 'btn-outline-warning' : 'btn-outline-secondary'}" onclick="setChannelVideoPruning('${ch.id}', '${video.id}', ${!video.disable_pruning})" title="${video.disable_pruning ? 'Click to re-enable pruning' : 'Click to keep this video indefinitely'}">
                                         <i class="bi ${video.disable_pruning ? 'bi-unlock' : 'bi-lock'}"></i>
                                     </button>
@@ -574,8 +612,7 @@ async function loadChannels() {
                                     ${ch.download_shorts ? '<span class="badge bg-success ms-2">Shorts</span>' : ''}
                                     ${ch.disable_notifications ? '<span class="badge bg-secondary ms-2" title="Webhook notifications are off for this channel"><i class="bi bi-bell-slash me-1"></i>Muted</span>' : ''}
                                     ${errorBadge}<br>
-                                    <small class="text-muted">${escapeHtml(ch.url)}</small><br>
-                                    <span class="last-checked">Last checked: ${formatDate(ch.last_checked)}</span>
+                                    ${channelLinks(ch).map(renderChannelLink).join('')}
                                     ${errorSection}
                                 </div>
                                 <div class="ms-3">
@@ -1054,7 +1091,12 @@ document.getElementById('addChannelForm').addEventListener('submit', async (e) =
     e.preventDefault();
     const form = e.currentTarget;
     const name = document.getElementById('channelName').value;
-    const url = document.getElementById('channelURL').value;
+    const url = document.getElementById('channelURL').value.trim();
+    const patreonURL = document.getElementById('channelPatreonURL').value.trim();
+    if (!url && !patreonURL) {
+        showToast('Enter a YouTube or Patreon URL', true);
+        return;
+    }
     const retention = parseInt(document.getElementById('channelRetention').value) || 0;
     const cutoffDate = document.getElementById('channelCutoffDate').value;
     const quality = document.getElementById('channelQuality').value;
@@ -1066,7 +1108,7 @@ document.getElementById('addChannelForm').addEventListener('submit', async (e) =
 
     const channelData = {
         name,
-        url,
+        links: [url, patreonURL].filter(Boolean).map(u => ({ url: u })),
         retention_days: retention,
         disable_pruning: disablePruning,
         video_quality: quality,
@@ -1141,6 +1183,62 @@ async function setChannelVideoPruning(channelId, videoId, disablePruning) {
     }
 }
 
+function renderEditChannelLinks(ch) {
+    const links = channelLinks(ch);
+    document.getElementById('editChannelLinks').innerHTML = links.map(link => {
+        const source = sourceInfo(link.source);
+        return `
+            <div class="d-flex justify-content-between align-items-center mb-1">
+                <span class="text-break"><i class="bi ${source.icon} me-1" title="${attr(source.label)}"></i>${escapeHtml(link.url)}</span>
+                ${links.length > 1 ? `<button type="button" class="btn btn-outline-danger btn-sm ms-2" onclick="removeChannelLink(${jsArg(link.source)})" title="Stop checking ${attr(source.label)}. Downloaded videos are kept."><i class="bi bi-x-lg"></i></button>` : ''}
+            </div>`;
+    }).join('');
+
+    const missing = Object.keys(SOURCES).filter(name => !links.some(link => link.source === name));
+    document.getElementById('editChannelAddLink').classList.toggle('d-none', missing.length === 0);
+    document.getElementById('editChannelLinkURL').placeholder = `${missing.map(name => SOURCES[name].label).join(' or ')} URL`;
+}
+
+// Adds or removes one of the edited channel's links. These save right away, unlike the
+// rest of the form.
+async function changeChannelLink(path, options, message) {
+    const id = document.getElementById('editChannelId').value;
+    try {
+        const response = await fetch(`${API_BASE}/channels/${id}/links${path}`, options);
+        const data = await response.json();
+        if (!data.success) {
+            showToast(data.message || 'Failed to change the channel links', true);
+            return;
+        }
+        showToast(message);
+        document.getElementById('editChannelId').value = data.data.id;
+        document.getElementById('editChannelLinkURL').value = '';
+        renderEditChannelLinks(data.data);
+        loadChannels();
+    } catch (error) {
+        showToast('Failed to change the channel links', true);
+    }
+}
+
+document.getElementById('editChannelAddLinkBtn').addEventListener('click', async (e) => {
+    const button = e.currentTarget;
+    const url = document.getElementById('editChannelLinkURL').value.trim();
+    if (!url) return;
+    button.disabled = true;
+    await changeChannelLink('', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+    }, 'Link added');
+    button.disabled = false;
+});
+
+function removeChannelLink(source) {
+    const { label } = sourceInfo(source);
+    if (!confirm(`Stop checking ${label} for this channel? Its downloaded videos are kept, and its pending ${label} videos are dropped.`)) return;
+    changeChannelLink(`/${source}`, { method: 'DELETE' }, `${label} link removed`);
+}
+
 // Open edit channel modal
 function openEditChannelModal(id) {
     const ch = _channelsByID[id];
@@ -1169,6 +1267,8 @@ function openEditChannelModal(id) {
     document.getElementById('editChannelDownloadShorts').checked = downloadShorts || false;
     document.getElementById('editChannelAutoDownload').checked = !skipAutoDownload;
     document.getElementById('editChannelNotify').checked = !disableNotifications;
+    document.getElementById('editChannelLinkURL').value = '';
+    renderEditChannelLinks(ch);
 
     const modal = new bootstrap.Modal(document.getElementById('editChannelModal'));
     modal.show();
@@ -1619,7 +1719,12 @@ async function loadRecentDownloads(force = false) {
 
 function renderRecentDownloadRow(d) {
     const id = encodeURIComponent(d.id);
-    const url = attr(/^https?:\/\//.test(d.url || '') ? d.url : `https://www.youtube.com/watch?v=${id}`);
+    const url = attr(/^https?:\/\//.test(d.url || '') ? d.url : videoPageURL(d.id));
+    const source = sourceForID(d.id);
+    // Patreon has no public thumbnail address that can be built from an ID.
+    const thumbnail = source === 'youtube'
+        ? `<img src="https://i.ytimg.com/vi/${id}/mqdefault.jpg" alt="" loading="lazy" width="120" height="68" class="rounded" style="object-fit: cover">`
+        : `<span class="d-flex align-items-center justify-content-center bg-secondary rounded link-light" style="width: 120px; height: 68px"><i class="bi ${SOURCES[source].icon} fs-3"></i></span>`;
     const channel = escapeHtml(d.channel_name || d.channel_id || 'Unknown');
     const individual = d.individual ? ' <span class="badge bg-secondary">Individual</span>' : '';
     // Publish dates are day-precision values stored as UTC midnight; show that day, not the local one.
@@ -1633,7 +1738,7 @@ function renderRecentDownloadRow(d) {
         <tr>
             <td class="d-none d-sm-table-cell">
                 <a href="${url}" target="_blank" rel="noopener">
-                    <img src="https://i.ytimg.com/vi/${id}/mqdefault.jpg" alt="" loading="lazy" width="120" height="68" class="rounded" style="object-fit: cover">
+                    ${thumbnail}
                 </a>
             </td>
             <td>

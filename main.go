@@ -171,14 +171,16 @@ func main() {
 	log.Println("YouTube Media Downloader stopped")
 }
 
-// migrateChannelIDs resolves and updates channel IDs for any channels that don't have
+// migrateChannelIDs resolves and updates YouTube channel IDs for any channels that don't have
 // proper UC... canonical IDs. This orchestration lives in package main (rather than as a
 // storage.Storage method) because it needs *Downloader, which the storage package cannot
 // import back from.
 func migrateChannelIDs(store *storage.Storage, downloader *Downloader) (migratedCount int, errors []string) {
 	var toMigrate []storage.Channel
 	for _, ch := range store.GetChannels() {
-		if !strings.HasPrefix(ch.ID, "UC") {
+		link, ok := ch.Link(siteYouTube)
+		if ok && !strings.HasPrefix(link.ID, "UC") {
+			ch.ID, ch.URL = link.ID, link.URL
 			toMigrate = append(toMigrate, ch)
 		}
 	}

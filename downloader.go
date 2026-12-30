@@ -887,11 +887,7 @@ func (d *Downloader) loadMetadataFromInfoJSON(channelDir, videoID string) (*Vide
 		return nil, fmt.Errorf("empty video id")
 	}
 
-	pattern := filepath.Join(channelDir, "*"+videoID+"*.info.json")
-	files, err := filepath.Glob(pattern)
-	if err != nil {
-		return nil, fmt.Errorf("failed to search info json: %v", err)
-	}
+	files := videoFilesWithSuffix(channelDir, videoID, ".info.json")
 	if len(files) == 0 {
 		return nil, fmt.Errorf("no info json file found for %s", videoID)
 	}
@@ -998,7 +994,7 @@ func (d *Downloader) countVideoFiles(channelDir, videoID string) int {
 			continue
 		}
 		name := entry.Name()
-		if strings.Contains(name, videoID) && !isSidecarFile(name) {
+		if storage.FileNameHasVideoID(name, videoID) && !isSidecarFile(name) {
 			count++
 		}
 	}
@@ -1018,12 +1014,25 @@ func isSidecarFile(name string) bool {
 	return false
 }
 
+// videoFilesWithSuffix returns the paths of a video's files with the given name ending, in
+// name order.
+func videoFilesWithSuffix(channelDir, videoID, suffix string) []string {
+	var paths []string
+	for name := range listFileNames(channelDir) {
+		if strings.HasSuffix(name, suffix) && storage.FileNameHasVideoID(name, videoID) {
+			paths = append(paths, filepath.Join(channelDir, name))
+		}
+	}
+	sort.Strings(paths)
+	return paths
+}
+
 // findVideoFileForID returns the path of videoID's media file in channelDir, preferring
 // an episode-style name when an older copy with a legacy name also exists.
 func findVideoFileForID(channelDir, videoID string) string {
 	var legacy []string
 	for name := range listFileNames(channelDir) {
-		if !strings.Contains(name, videoID) || isSidecarFile(name) || strings.HasSuffix(name, ".part") {
+		if !storage.FileNameHasVideoID(name, videoID) || isSidecarFile(name) || strings.HasSuffix(name, ".part") {
 			continue
 		}
 		if _, _, ok := parseEpisodeFilename(name); ok {
@@ -1043,14 +1052,8 @@ func (d *Downloader) deleteInfoJSONFilesForVideo(channelDir, videoID string) err
 		return fmt.Errorf("empty video id")
 	}
 
-	pattern := filepath.Join(channelDir, "*"+videoID+"*.info.json")
-	files, err := filepath.Glob(pattern)
-	if err != nil {
-		return fmt.Errorf("failed to search info json: %v", err)
-	}
-
 	var firstErr error
-	for _, file := range files {
+	for _, file := range videoFilesWithSuffix(channelDir, videoID, ".info.json") {
 		if rmErr := os.Remove(file); rmErr != nil {
 			if firstErr == nil {
 				firstErr = rmErr
@@ -1186,7 +1189,7 @@ func moveFilesForVideoID(fromDir, toDir, videoID string) (int, error) {
 			continue
 		}
 		name := entry.Name()
-		if !strings.Contains(name, videoID) {
+		if !storage.FileNameHasVideoID(name, videoID) {
 			continue
 		}
 
@@ -1483,7 +1486,7 @@ func (d *Downloader) CleanOldVideosForVideo(_ string, videoID string, retentionD
 
 func findTrackedVideo(baseName string, videos []storage.DownloadedVideo) (storage.DownloadedVideo, bool) {
 	for _, vid := range videos {
-		if strings.Contains(baseName, vid.ID) {
+		if storage.FileNameHasVideoID(baseName, vid.ID) {
 			return vid, true
 		}
 	}
@@ -1518,7 +1521,7 @@ func (d *Downloader) RemoveChannelResources(channel storage.Channel) error {
 		}
 		name := filepath.Base(path)
 		for id := range trackedIDs {
-			if strings.Contains(name, id) {
+			if storage.FileNameHasVideoID(name, id) {
 				if rmErr := os.Remove(path); rmErr != nil && firstErr == nil {
 					firstErr = rmErr
 				}
@@ -1555,7 +1558,7 @@ func (d *Downloader) RemoveVideoResources(video storage.Video) error {
 		}
 		name := filepath.Base(path)
 		for id := range trackedIDs {
-			if strings.Contains(name, id) {
+			if storage.FileNameHasVideoID(name, id) {
 				if rmErr := os.Remove(path); rmErr != nil && firstErr == nil {
 					firstErr = rmErr
 				}
@@ -1725,7 +1728,7 @@ func (d *Downloader) generateNFOFile(channelDir string, metadata *VideoMetadata)
   <premiered>` + metadata.UploadDate + `</premiered>
   <aired>` + metadata.UploadDate + `</aired>
   <runtime>` + fmt.Sprintf("%d", metadata.Duration/60) + `</runtime>
-  <uniqueid type="youtube" default="true">` + escapeXML(metadata.ID) + `</uniqueid>
+  <uniqueid type="` + storage.SourceForID(metadata.ID) + `" default="true">` + escapeXML(metadata.ID) + `</uniqueid>
 ` + thumbXML + studioXML + channelURLXML + `
 ` + chaptersXML + `
 </episodedetails>`
@@ -1743,19 +1746,10 @@ func (d *Downloader) findLocalThumbnailForVideo(channelDir, videoID string) stri
 		return ""
 	}
 
-	patterns := []string{
-		filepath.Join(channelDir, "*"+videoID+"*.jpg"),
-		filepath.Join(channelDir, "*"+videoID+"*.jpeg"),
-		filepath.Join(channelDir, "*"+videoID+"*.png"),
-		filepath.Join(channelDir, "*"+videoID+"*.webp"),
-	}
-
-	for _, pattern := range patterns {
-		matches, err := filepath.Glob(pattern)
-		if err != nil || len(matches) == 0 {
-			continue
+	for _, suffix := range []string{".jpg", ".jpeg", ".png", ".webp"} {
+		if matches := videoFilesWithSuffix(channelDir, videoID, suffix); len(matches) > 0 {
+			return matches[0]
 		}
-		return matches[0]
 	}
 
 	return ""
