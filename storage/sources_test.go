@@ -254,3 +254,36 @@ func TestMultiSourceMigrationCarriesCheckState(t *testing.T) {
 		t.Fatalf("channel = %+v", ch)
 	}
 }
+
+func TestLinkVideo(t *testing.T) {
+	s := newTestStore(t)
+	must(t, s.AddChannel(Channel{ID: "patreon-77", Name: "P", URL: "https://www.patreon.com/p"}))
+	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	must(t, s.UpsertFeedVideo("patreon-77", FeedVideo{ID: "ytvideo0001", PublishedAt: at}))
+	must(t, s.LinkVideo("patreon-77", "ytvideo0001", "patreon-1"))
+	must(t, s.LinkVideo("patreon-77", "ytvideo0001", "patreon-2")) // one ID per source; the first stays
+	must(t, s.LinkVideo("patreon-77", "missing00001", "patreon-3"))
+
+	ids, err := s.ChannelSourceVideos("patreon-77", SourcePatreon)
+	must(t, err)
+	if len(ids) != 1 || ids["patreon-1"] != "ytvideo0001" {
+		t.Fatalf("ids = %v", ids)
+	}
+
+	// A failure of the embedded video shows on the only link the channel has.
+	must(t, s.SetChannelVideoError("patreon-77", "ytvideo0001", "boom"))
+	if got := channelByID(t, s, "patreon-77").LastError; got != "boom" {
+		t.Fatalf("LastError = %q", got)
+	}
+
+	// Also seen on Patreon, so it survives losing the YouTube link.
+	must(t, s.AddChannelLink("patreon-77", ChannelLink{ID: "UCx", URL: "https://www.youtube.com/channel/UCx"}))
+	must(t, s.RemoveChannelLink("patreon-77", SourceYouTube))
+	if n := len(channelByID(t, s, "patreon-77").FeedVideos); n != 1 {
+		t.Fatalf("%d pending videos left, want 1", n)
+	}
+	must(t, s.PruneFeedVideos("patreon-77", at.AddDate(0, 0, 1)))
+	if n := len(channelByID(t, s, "patreon-77").FeedVideos); n != 0 {
+		t.Fatalf("%d pending videos left after pruning", n)
+	}
+}

@@ -31,6 +31,7 @@ Primary runtime artifacts:
 - `storage/`: persistent data/state management for both SQLite and PostgreSQL
 - `database.go`: backend selection from env vars and the `ytdm migrate-db` command
 - `channel_links.go`: resolving YouTube/Patreon channel URLs and the channel link endpoints
+- `patreon.go`: Patreon post listing and lookup, and Patreon file naming
 - `notify.go`: webhook notifications (event types, ntfy and JSON delivery, templates)
 - `scheduler.go`: periodic jobs
 - `downloader.go`: `yt-dlp` interaction and download flow
@@ -108,6 +109,9 @@ Primary runtime artifacts:
 - A channel has at most one link per source (`channel_sources`). Settings belong to the channel; last checked, last error and the backlog scan belong to the link, so pass the link's ID to those storage calls. Any link's ID finds the channel
 - `Channel.ID` is the YouTube link's ID when there is one, so it changes when that link is added or removed
 - Patreon IDs are always stored as `patreon-<number>` (`patreon-<post>-<n>` for one video of several in a post). Match files to videos with `storage.FileNameHasVideoID`, never `strings.Contains`: a bare number can match a date or a longer ID
+- Patreon posts are listed as bare URLs; each unseen post is looked up once with `--ignore-no-formats-error`, which gives locked and text posts' dates too, so the scan knows where to stop
+- A YouTube video embedded in a Patreon post is stored under its YouTube ID, with the post as a second `video_sources` row (`LinkVideo`). Don't store it as a Patreon video
+- yt-dlp's own ID for a Patreon video is ambiguous, so ytdm writes its ID into the output pattern and `--print` template itself
 - `videos.primary_source_id` is the source whose copy is downloaded and whose ID names the files
 
 ## API Surface (high level)

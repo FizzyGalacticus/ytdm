@@ -185,11 +185,17 @@ func (s *Storage) RemoveFeedVideo(channelID, videoID string) error {
 // This is a hard delete with no memory kept -- matching the original behavior, a video
 // dropped here can legitimately resurface later (e.g. if retention widens).
 func (s *Storage) PruneFeedVideos(channelID string, cutoff time.Time) error {
-	_, err := s.db.Exec(`DELETE FROM videos WHERE status = 'pending' AND publish_date < ? AND primary_source_id = ?
-		AND id IN (SELECT video_id FROM channel_videos WHERE channel_id = (
-			SELECT channel_id FROM channel_sources WHERE source_id = ? AND source_channel_id = ?
-		))`,
-		timeToNull(cutoff), sourceIDFor(channelID), sourceIDFor(channelID), channelID)
+	// A video from a site the channel has no link for (a YouTube video embedded in a Patreon
+	// post) goes with whichever link is being checked.
+	source := sourceIDFor(channelID)
+	_, err := s.db.Exec(`DELETE FROM videos WHERE status = 'pending' AND publish_date < ?
+		AND id IN (SELECT cv.video_id FROM channel_videos cv
+			JOIN channel_sources own ON own.channel_id = cv.channel_id
+			WHERE own.source_id = ? AND own.source_channel_id = ?)
+		AND (primary_source_id = ? OR NOT EXISTS (
+			SELECT 1 FROM channel_videos cv JOIN channel_sources cs ON cs.channel_id = cv.channel_id
+			WHERE cv.video_id = videos.id AND cs.source_id = videos.primary_source_id))`,
+		timeToNull(cutoff), source, channelID, source)
 	return err
 }
 

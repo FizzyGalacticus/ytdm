@@ -7,7 +7,8 @@ Automated YouTube video downloader with channel monitoring, retention management
 
 ## Features
 
-- Monitor YouTube channels and automatically download new videos
+- Monitor YouTube channels and Patreon creators, and automatically download new videos
+- Give a channel both a YouTube and a Patreon link to keep its videos together
 - Per-channel and per-video retention policies with cutoff dates
 - Web UI for configuration and management
 - Channels list sorted alphabetically with expandable downloaded-video panels
@@ -132,6 +133,10 @@ How new channel videos are found:
 
 - ytdm first asks YouTube's RSS feed for the channel (one cheap request).
 - YouTube has been answering that feed with `404` for many channels since October 2026. When it does, ytdm falls back to a flat yt-dlp listing of the channel (all tabs: Videos, Live, Shorts, in about one request), then looks up only the videos it has never seen, newest first, stopping at the first one older than the discovery window. Logs show this as `RSS feed unavailable (...), using channel listing` followed by a `Channel listing: N listed, N extracted, N unavailable` summary; it's expected while the feed is down.
+- For Patreon, ytdm lists the creator's posts and looks up each one it hasn't seen, newest first, stopping at the first one older than the discovery window. A link's first scan can reach back up to 1000 posts, 50 lookups per check. Posts without a video (text, images, audio) are ignored.
+- Posts your account can't view are skipped and tried again after a few hours, or at the next check after new Patreon cookies arrive.
+- A YouTube video embedded in a Patreon post is treated as that YouTube video. If the channel already has it, it isn't downloaded again, whichever link found it first. It keeps its YouTube publish date.
+- Patreon videos under 2 minutes are listed as pending but only downloaded on request. A post with several videos gives one entry per video, titled `Title (1)`, `Title (2)` and so on.
 - Videos that can't be looked up (members-only without a member's cookies, private, region-locked) are skipped without failing the channel check, and retried after a few hours. Upcoming premieres and live streams are picked up once they've aired.
 - A big first backlog (e.g. an old cutoff date) is looked up at most 50 videos per check; the rest follows on later checks.
 
@@ -320,7 +325,7 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 
 ### Videos
 - `GET /api/videos` - List all videos
-- `POST /api/videos` - Add a video (re-adding one that's already tracked is a no-op that returns `"already_tracked": true`)
+- `POST /api/videos` - Add a YouTube video or Patreon post (re-adding one that's already tracked is a no-op that returns `"already_tracked": true`)
 - `DELETE /api/videos/{id}` - Remove a video
 
 - `PUT /api/channels/{id}` - Update channel settings, including `disable_notifications`

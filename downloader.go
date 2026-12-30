@@ -59,6 +59,7 @@ type VideoInfo struct {
 	Duration    int       `json:"duration"`    // video duration in seconds, populated from yt-dlp JSON
 	PublishTime time.Time `json:"-"`
 	IsShort     bool      `json:"-"`
+	PostID      string    `json:"-"` // the Patreon post a YouTube video was embedded in
 }
 
 // Downloader handles yt-dlp operations
@@ -610,6 +611,10 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 	videoID := strings.TrimSpace(expectedVideoID)
 	result.VideoID = videoID
 
+	// yt-dlp's own ID for a Patreon video is a bare number, or another site's ID for an
+	// embed, so ytdm's goes into the file name and output instead.
+	fromPatreon := storage.SourceForID(videoID) == sitePatreon
+
 	beforeCount := -1
 	if videoID != "" {
 		beforeCount = d.countVideoFiles(channelDir, videoID)
@@ -626,14 +631,28 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 		matchFilter += " & webpage_url!*=/shorts/"
 	}
 	if enforceMinDuration {
-		matchFilter += " & duration>=120"
+		if fromPatreon {
+			matchFilter += " & duration>=?120" // uploaded files may not say how long they are
+		} else {
+			matchFilter += " & duration>=120"
+		}
+	}
+
+	outputPattern := d.config.FileNamePattern
+	printedIDField := "%(id)s"
+	if fromPatreon {
+		outputPattern = outputPatternForID(outputPattern, videoID)
+		printedIDField = videoID
 	}
 
 	// Build yt-dlp command for download
 	cmdArgs := []string{
-		"-o", filepath.Join(channelDir, d.config.FileNamePattern),
+		"-o", filepath.Join(channelDir, outputPattern),
 		"--no-playlist",
 		"-f", formatStr,
+	}
+	if fromPatreon {
+		cmdArgs = append(cmdArgs, "--playlist-items", strconv.Itoa(max(patreonItem(videoID), 1)))
 	}
 
 	// --merge-output-format controls the container when muxing separate streams.
@@ -668,7 +687,7 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 	// Subtitles and SponsorBlock chapters are extras: when one of them is what made
 	// yt-dlp fail, the download is retried without it rather than lost.
 	withSubs := len(subsArgs) > 0
-	withSponsorBlock := true
+	withSponsorBlock := !fromPatreon // SponsorBlock only covers YouTube
 	argsFor := func() []string {
 		args := append([]string{}, cmdArgs...)
 		if withSubs {
@@ -677,7 +696,7 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 		if withSponsorBlock {
 			args = append(args, "--sponsorblock-mark", sponsorBlockMarkCategories)
 		}
-		return append(args, "--print", "after_move:%(id)s\t%(title)s", videoURL)
+		return append(args, "--print", "after_move:"+printedIDField+"\t%(title)s", videoURL)
 	}
 
 	// Try without cookies first (unless the site needs them from the start); on auth
@@ -776,7 +795,7 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 		}
 	}
 	if printedTitle != "" {
-		result.VideoTitle = printedTitle
+		result.VideoTitle = patreonTitle(printedTitle, videoID)
 	}
 
 	if videoID != "" {
@@ -937,6 +956,14 @@ func (d *Downloader) loadMetadataFromInfoJSON(channelDir, videoID string) (*Vide
 	}
 	if metadata.Title == "" {
 		metadata.Title = videoID
+	}
+	if n := patreonItem(videoID); n > 0 {
+		// A post's videos share its title and time; a second apart keeps their episode
+		// numbers distinct.
+		metadata.Title = patreonTitle(metadata.Title, videoID)
+		if !metadata.Timestamp.IsZero() {
+			metadata.Timestamp = metadata.Timestamp.Add(time.Duration(n-1) * time.Second)
+		}
 	}
 	if metadata.Uploader == "" {
 		metadata.Uploader = "unknown"
@@ -1283,6 +1310,8 @@ func isSkippableYtDlpOutput(output string) bool {
 		"members-only",
 		"requested format is not available",
 		"no video formats found",
+		strings.ToLower(patreonNoAccess),
+		strings.ToLower(patreonNoMedia),
 	}
 
 	for _, sig := range skippableSignals {
@@ -1317,8 +1346,10 @@ func extractSkipReason(output string) string {
 		}
 	}
 
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[len(lines)-1])
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(lines[i]); line != "" && !strings.HasPrefix(line, "WARNING:") {
+			return line
+		}
 	}
 
 	return "filtered out or unavailable"

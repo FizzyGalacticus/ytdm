@@ -237,8 +237,10 @@ func (s *Storage) RemoveChannelLink(channelID, source string) error {
 	if total == 1 {
 		return fmt.Errorf("the channel's only link can't be removed; delete the channel instead")
 	}
+	// Videos also seen on a source that stays are kept.
 	if _, err := tx.Exec(`DELETE FROM videos WHERE status = 'pending' AND primary_source_id = ?
-		AND id IN (SELECT video_id FROM channel_videos WHERE channel_id = ?)`, sourceID, channelPK); err != nil {
+		AND id IN (SELECT video_id FROM channel_videos WHERE channel_id = ?)
+		AND id NOT IN (SELECT video_id FROM video_sources WHERE source_id <> ?)`, sourceID, channelPK, sourceID); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM channel_sources WHERE channel_id = ? AND source_id = ?`, channelPK, sourceID); err != nil {
@@ -251,8 +253,51 @@ func (s *Storage) RemoveChannelLink(channelID, source string) error {
 	return nil
 }
 
+// ChannelSourceVideos returns the IDs a channel's videos have on one source, each with the
+// ID the video goes by (the same one, unless the downloaded copy is another source's).
+func (s *Storage) ChannelSourceVideos(channelID, source string) (map[string]string, error) {
+	rows, err := s.db.Query(`SELECT vs.source_video_id, main.source_video_id
+		FROM channel_sources cs
+		JOIN channel_videos cv ON cv.channel_id = cs.channel_id
+		JOIN videos v ON v.id = cv.video_id
+		JOIN video_sources vs ON vs.video_id = v.id
+		JOIN sources s ON s.id = vs.source_id
+		JOIN video_sources main ON main.video_id = v.id AND main.source_id = v.primary_source_id
+		WHERE cs.source_id = ? AND cs.source_channel_id = ? AND s.name = ?`,
+		sourceIDFor(channelID), channelID, source)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	ids := map[string]string{}
+	for rows.Next() {
+		var id, mainID string
+		if err := rows.Scan(&id, &mainID); err != nil {
+			return nil, err
+		}
+		ids[id] = mainID
+	}
+	return ids, rows.Err()
+}
+
+// LinkVideo records that one of a channel's videos was also published as otherID on another
+// source, so it's recognized there and not downloaded again. It does nothing when the video
+// isn't in the channel, already has an ID on that source, or otherID belongs to a video.
+func (s *Storage) LinkVideo(channelID, videoID, otherID string) error {
+	_, err := s.db.Exec(`INSERT INTO video_sources (video_id, source_id, source_video_id, url)
+		SELECT vs.video_id, ?, ?, ? FROM video_sources vs
+		JOIN channel_videos cv ON cv.video_id = vs.video_id
+		JOIN channel_sources cs ON cs.channel_id = cv.channel_id
+		WHERE vs.source_id = ? AND vs.source_video_id = ? AND cs.source_id = ? AND cs.source_channel_id = ?
+		ON CONFLICT DO NOTHING`,
+		sourceIDFor(otherID), otherID, VideoURL(otherID),
+		sourceIDFor(videoID), videoID, sourceIDFor(channelID), channelID)
+	return err
+}
+
 // SetChannelVideoError records a video's failure on the link the video came from, so a
-// problem with one source isn't cleared by another one working.
+// problem with one source isn't cleared by another one working. A video from a site the
+// channel has no link for counts toward the link it was found through, the only one left.
 func (s *Storage) SetChannelVideoError(channelID, videoID, errMsg string) error {
 	return s.setLinkErrorForVideo(channelID, videoID, errMsg, time.Now())
 }
@@ -264,8 +309,9 @@ func (s *Storage) ClearChannelVideoError(channelID, videoID string) error {
 
 func (s *Storage) setLinkErrorForVideo(channelID, videoID, errMsg string, at time.Time) error {
 	_, err := s.db.Exec(`UPDATE channel_sources SET last_error = ?, last_error_time = ?
-		WHERE source_id = ? AND channel_id = (
-			SELECT channel_id FROM channel_sources WHERE source_id = ? AND source_channel_id = ?
-		)`, errMsg, timeToNull(at), sourceIDFor(videoID), sourceIDFor(channelID), channelID)
+		WHERE channel_id = (SELECT channel_id FROM channel_sources WHERE source_id = ? AND source_channel_id = ?)
+		AND (source_id = ? OR NOT EXISTS (
+			SELECT 1 FROM channel_sources o WHERE o.channel_id = channel_sources.channel_id AND o.source_id = ?))`,
+		errMsg, timeToNull(at), sourceIDFor(channelID), channelID, sourceIDFor(videoID), sourceIDFor(videoID))
 	return err
 }

@@ -568,6 +568,8 @@ func (api *APIServer) handleConvertToChannel(w http.ResponseWriter, r *http.Requ
 
 	var channelURL string
 	switch {
+	case storage.SourceForID(req.UploaderID) == sitePatreon:
+		channelURL = "https://www.patreon.com/m/" + storage.PatreonNumber(req.UploaderID)
 	case strings.HasPrefix(req.UploaderID, "UC"):
 		channelURL = "https://www.youtube.com/channel/" + req.UploaderID
 	case strings.HasPrefix(req.UploaderID, "@"):
@@ -584,7 +586,9 @@ func (api *APIServer) handleConvertToChannel(w http.ResponseWriter, r *http.Requ
 	dl := NewDownloader(api.config)
 
 	var channelID string
-	if extractedID, err := extractChannelID(channelURL); err == nil && strings.HasPrefix(extractedID, "UC") {
+	if storage.SourceForID(req.UploaderID) == sitePatreon {
+		channelID = req.UploaderID
+	} else if extractedID, err := extractChannelID(channelURL); err == nil && strings.HasPrefix(extractedID, "UC") {
 		channelID = extractedID
 	} else {
 		resolvedID, resolveErr := dl.ResolveChannelID(channelURL)
@@ -708,6 +712,11 @@ func (api *APIServer) addVideo(w http.ResponseWriter, r *http.Request) {
 		video.AddedDate = time.Now().UTC()
 	}
 
+	if postID := patreonPostID(video.URL); postID != "" {
+		api.addPatreonPost(w, video, postID)
+		return
+	}
+
 	// Generate ID from URL if not provided
 	if video.ID == "" {
 		video.ID = extractYouTubeVideoID(video.URL)
@@ -766,18 +775,7 @@ func (api *APIServer) addVideo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Use default retention if not specified
-	if video.RetentionDays == 0 {
-		video.RetentionDays = api.config.RetentionDays
-	}
-
-	// Use default format if not specified
-	if video.VideoFormat == "" {
-		video.VideoFormat = api.config.DefaultVideoFormat
-	}
-
-	// Explicit single-video requests should not be blocked by shorts filtering.
-	video.DownloadShorts = true
+	api.applyVideoDefaults(&video)
 
 	// If the uploader's channel is already tracked, this video belongs under
 	// that channel rather than as a standalone individual-video entry. UploaderID
@@ -800,6 +798,79 @@ func (api *APIServer) addVideo(w http.ResponseWriter, r *http.Request) {
 
 	logScopef("video", video.ID, video.Title, "Video added via API: %s", video.Title)
 	api.sendSuccess(w, video)
+}
+
+// applyVideoDefaults fills the settings a new individual video leaves out.
+func (api *APIServer) applyVideoDefaults(video *storage.Video) {
+	if video.RetentionDays == 0 {
+		video.RetentionDays = api.config.RetentionDays
+	}
+	if video.VideoFormat == "" {
+		video.VideoFormat = api.config.DefaultVideoFormat
+	}
+	// Explicit single-video requests should not be blocked by shorts filtering.
+	video.DownloadShorts = true
+}
+
+// addPatreonPost adds the video in a Patreon post, or each of them when there are several.
+// A video goes under its channel when that's tracked, like any other added video.
+func (api *APIServer) addPatreonPost(w http.ResponseWriter, request storage.Video, postID string) {
+	if api.storage.HasVideo(postID) {
+		api.sendSuccess(w, map[string]any{"video_id": postID, "already_tracked": true, "message": "Video is already being tracked"})
+		return
+	}
+	post, err := NewDownloader(api.config).GetPatreonPost(postID)
+	if err != nil {
+		api.sendError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(post.Videos) == 0 {
+		message := "This Patreon post has no video"
+		if post.Locked {
+			message = "This Patreon post is locked. Sync or paste cookies from an account that can view it"
+		}
+		api.sendError(w, http.StatusBadRequest, message)
+		return
+	}
+
+	var first any
+	for i := range post.Videos {
+		info := post.Videos[i]
+		video := request
+		video.ID, video.URL = info.ID, storage.VideoURL(info.ID)
+		if video.Title == "" || len(post.Videos) > 1 {
+			video.Title = info.Title
+		}
+		if video.Title == "" {
+			video.Title = info.ID
+		}
+		video.Uploader, video.UploaderID = info.Uploader, info.UploaderID
+		api.applyVideoDefaults(&video)
+
+		result, err := api.trackPatreonVideo(video, &info)
+		if err != nil {
+			api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to add video: %v", err))
+			return
+		}
+		if first == nil {
+			first = result
+		}
+	}
+	api.sendSuccess(w, first)
+}
+
+func (api *APIServer) trackPatreonVideo(video storage.Video, info *VideoInfo) (any, error) {
+	if api.storage.HasVideo(video.ID) {
+		return map[string]any{"video_id": video.ID, "already_tracked": true, "message": "Video is already being tracked"}, nil
+	}
+	if info.ChannelID != "" && api.storage.HasChannel(info.ChannelID) {
+		return api.trackVideoUnderChannel(video, info.ChannelID, info)
+	}
+	if err := api.storage.AddVideo(video); err != nil {
+		return nil, err
+	}
+	logScopef("video", video.ID, video.Title, "Video added via API: %s", video.Title)
+	return video, nil
 }
 
 // resolveCanonicalChannelID returns a canonical (UC...) channel ID for a video, reusing
@@ -833,14 +904,22 @@ func (api *APIServer) resolveCanonicalChannelID(videoURL string, info *VideoInfo
 // already tracked: it registers the video against that channel and downloads it using
 // the channel's quality/format settings, rather than creating a separate individual entry.
 func (api *APIServer) addVideoUnderTrackedChannel(w http.ResponseWriter, video storage.Video, channelID string, fetchedInfo *VideoInfo) {
+	result, err := api.trackVideoUnderChannel(video, channelID, fetchedInfo)
+	if err != nil {
+		api.sendError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	api.sendSuccess(w, result)
+}
+
+func (api *APIServer) trackVideoUnderChannel(video storage.Video, channelID string, fetchedInfo *VideoInfo) (map[string]any, error) {
 	// The video may already be tracked under this channel -- downloaded, or (just as
 	// importantly) pruned, meaning it was deliberately handled once already and must
 	// never be redownloaded (see storage.AddPrunedVideo). Re-pasting a URL the app has
 	// already seen must be a no-op, not a fresh download attempt.
 	if api.storage.IsVideoDownloaded(channelID, video.ID) {
 		logScopef("channel", channelID, channelID, "Manual add-video skipped for %s: already downloaded or pruned under this channel", video.ID)
-		api.sendSuccess(w, map[string]any{"video_id": video.ID, "channel_id": channelID, "already_tracked": true, "message": "Video is already tracked under this channel"})
-		return
+		return map[string]any{"video_id": video.ID, "channel_id": channelID, "already_tracked": true, "message": "Video is already tracked under this channel"}, nil
 	}
 
 	var channelName, quality, format string
@@ -871,8 +950,7 @@ func (api *APIServer) addVideoUnderTrackedChannel(w http.ResponseWriter, video s
 	}
 
 	if err := api.storage.UpsertFeedVideo(channelID, feedVideo); err != nil {
-		api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to add video under channel: %v", err))
-		return
+		return nil, fmt.Errorf("failed to add video under channel: %v", err)
 	}
 
 	disablePruning := video.DisablePruning
@@ -880,8 +958,7 @@ func (api *APIServer) addVideoUnderTrackedChannel(w http.ResponseWriter, video s
 	tracked := ActiveDownload{VideoID: feedVideo.ID, Title: feedVideo.Title, ScopeType: "channel", ScopeID: channelID, ScopeName: channelName, Manual: true}
 	if !downloads.Start(tracked) {
 		logScopef("channel", channelID, channelName, "Video %s added under tracked channel; a download for it is already running", feedVideo.ID)
-		api.sendSuccess(w, map[string]string{"video_id": feedVideo.ID, "channel_id": channelID, "message": "Video added under existing channel (already downloading)"})
-		return
+		return map[string]any{"video_id": feedVideo.ID, "channel_id": channelID, "message": "Video added under existing channel (already downloading)"}, nil
 	}
 	go func() {
 		defer downloads.Finish(feedVideo.ID)
@@ -921,7 +998,7 @@ func (api *APIServer) addVideoUnderTrackedChannel(w http.ResponseWriter, video s
 	}()
 
 	logScopef("channel", channelID, channelName, "Video added via API under tracked channel: %s (%s)", feedVideo.ID, feedVideo.Title)
-	api.sendSuccess(w, map[string]string{"video_id": feedVideo.ID, "channel_id": channelID, "message": "Video added under existing channel"})
+	return map[string]any{"video_id": feedVideo.ID, "channel_id": channelID, "message": "Video added under existing channel"}, nil
 }
 
 // handleVideoByID handles DELETE and PUT for a specific video
@@ -1230,6 +1307,7 @@ func (api *APIServer) handleCookies(w http.ResponseWriter, r *http.Request) {
 		}
 		api.config.Unlock()
 		api.recordCookiesUpdate(site, time.Now(), source)
+		channelListingMemory.retryUnavailable(site)
 		saved = append(saved, site)
 	}
 

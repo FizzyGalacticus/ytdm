@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"ytdm/storage"
 )
 
 // Channel discovery fallback for when YouTube's RSS feed is unavailable (it has been
@@ -70,11 +72,13 @@ type listingMemory struct {
 	mu               sync.Mutex
 	outsideWindow    map[string]time.Time
 	unavailableUntil map[string]time.Time
+	locked           map[string]bool // unavailable Patreon posts that need (better) access
 }
 
 var channelListingMemory = &listingMemory{
 	outsideWindow:    map[string]time.Time{},
 	unavailableUntil: map[string]time.Time{},
+	locked:           map[string]bool{},
 }
 
 func (m *listingMemory) knownDate(videoID string) (time.Time, bool) {
@@ -105,6 +109,31 @@ func (m *listingMemory) rememberUnavailable(videoID string, now time.Time) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.unavailableUntil[videoID] = now.Add(unavailableVideoRetryAfter)
+}
+
+func (m *listingMemory) rememberLocked(postID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.locked[postID] = true
+}
+
+func (m *listingMemory) isLocked(postID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.locked[postID]
+}
+
+// retryUnavailable forgets which of a source's videos couldn't be extracted, so new
+// cookies are tried on them right away.
+func (m *listingMemory) retryUnavailable(source string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id := range m.unavailableUntil {
+		if storage.SourceForID(id) == source {
+			delete(m.unavailableUntil, id)
+			delete(m.locked, id)
+		}
+	}
 }
 
 // GetChannelVideosFromListing discovers a channel's videos published after since, from

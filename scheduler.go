@@ -187,6 +187,10 @@ func executeChannelVideoDownload(ctx context.Context, req DownloadRequest, store
 	if !store.HasChannel(req.ChannelID) || ctx.Err() != nil {
 		return
 	}
+	// Both of a channel's links can find the same video, so it may be done by now.
+	if store.IsVideoDownloaded(req.ChannelID, req.VideoID) {
+		return
+	}
 
 	logScopef("channel", req.ChannelID, req.ChannelName, "Attempting download for video %s (%s)", req.VideoID, req.VideoTitle)
 
@@ -305,6 +309,9 @@ func executeStandaloneVideoDownload(ctx context.Context, req DownloadRequest, st
 	logScopef("video", vid.ID, vid.Title, "Attempting download for video: %s", vid.Title)
 
 	precheckedVideoID := extractYouTubeVideoID(vid.URL)
+	if storage.SourceForID(vid.ID) == sitePatreon {
+		precheckedVideoID = vid.ID
+	}
 	result, err := downloader.DownloadVideoWithOptions(vid.URL, precheckedVideoID, channelName, vid.VideoQuality, vid.VideoFormat, vid.DownloadShorts, false, downloadOptionsFor(req.VideoID))
 	if err != nil {
 		logScopef("video", vid.ID, vid.Title, "Failed to download video %s: %v", vid.Title, err)
@@ -458,9 +465,6 @@ func checkAndQueueChannel(ctx context.Context, channelID string, store *storage.
 		if ctx.Err() != nil {
 			return true
 		}
-		if link.Source != siteYouTube {
-			continue
-		}
 		if checkAndQueueChannelLink(ctx, ch, link, store, downloader, downloadQueue) {
 			checked = true
 		}
@@ -519,27 +523,31 @@ func checkAndQueueChannelLink(ctx context.Context, ch storage.Channel, link stor
 		}
 	}
 
-	// Try the RSS feed first (one cheap request), then a flat channel listing. YouTube
-	// has been answering 404 for many channels' feeds since October 2026, so the
-	// fallback is routine rather than exceptional.
 	var allFeedVideos []VideoInfo
-	feedSource := "rss"
+	var feedSource string
 	var feedErr error
-	allFeedVideos, feedErr = downloader.GetChannelVideosFromRSS(link.ID, link.URL, since)
-	if feedErr != nil {
-		logScopef("channel", ch.ID, ch.Name, "RSS feed unavailable (%v), using channel listing", feedErr)
-		feedSource = "channel listing"
-		var stats ChannelListingStats
-		allFeedVideos, stats, feedErr = downloader.GetChannelVideosFromListing(
-			channelListingURL(link),
-			since,
-			ch.DownloadShorts,
-			pendingFeedVideos(store, ch.ID),
-			func(videoID string) bool { return store.IsVideoDownloaded(ch.ID, videoID) },
-		)
+	backlogDone := true
+	linkWarning := "" // shown on the link although the check itself worked
+	if link.Source == sitePatreon {
+		feedSource = "Patreon posts"
+		var known map[string]string
+		var stats PatreonStats
+		known, feedErr = store.ChannelSourceVideos(ch.ID, sitePatreon)
 		if feedErr == nil {
-			logScopef("channel", ch.ID, ch.Name, "Channel listing: %d listed, %d extracted, %d unavailable", stats.Listed, stats.Extracted, stats.Unavailable)
+			allFeedVideos, stats, feedErr = downloader.GetPatreonVideos(link, since, isNewChannel, pendingFeedVideos(store, ch.ID), known)
 		}
+		if feedErr == nil {
+			backlogDone = stats.Complete
+			logScopef("channel", ch.ID, ch.Name, "Patreon posts: %d listed, %d looked up, %d with new videos, %d locked", stats.Listed, stats.LookedUp, stats.WithVideo, stats.Locked)
+			if !stats.Complete {
+				logScopef("channel", ch.ID, ch.Name, "More Patreon posts are left to look up; continuing at the next check")
+			}
+			if stats.Locked > 0 && !downloader.hasCookiesFor(sitePatreon) {
+				linkWarning = fmt.Sprintf("%d Patreon post(s) are locked. Sync or paste Patreon cookies to download the ones your membership includes.", stats.Locked)
+			}
+		}
+	} else {
+		allFeedVideos, feedSource, feedErr = youTubeFeedVideos(ch, link, since, store, downloader)
 	}
 	if feedErr != nil {
 		_ = store.SetChannelError(link.ID, feedErr.Error())
@@ -553,7 +561,7 @@ func checkAndQueueChannelLink(ctx context.Context, ch storage.Channel, link stor
 
 	// The feed fetch succeeded (regardless of what it found), so the one-time wide
 	// backlog window has served its purpose and should not reopen on later scans.
-	if isNewChannel {
+	if isNewChannel && backlogDone {
 		if err := store.MarkChannelBacklogScanComplete(link.ID); err != nil {
 			logScopef("channel", ch.ID, ch.Name, "Failed to mark backlog scan complete: %v", err)
 		}
@@ -605,6 +613,7 @@ func checkAndQueueChannelLink(ctx context.Context, ch storage.Channel, link stor
 			videosToDownload = append(videosToDownload, video)
 		} else {
 			skippedCount++
+			linkPatreonPost(store, ch, video)
 		}
 	}
 	logScopef("channel", ch.ID, ch.Name, "Eligibility result: %d to download, %d already tracked/skipped", len(videosToDownload), skippedCount)
@@ -612,12 +621,12 @@ func checkAndQueueChannelLink(ctx context.Context, ch storage.Channel, link stor
 	// Track all newly-discovered videos in FeedVideos so they are visible in the UI
 	// regardless of whether auto-download is enabled.
 	var alreadyPending map[string]VideoInfo
-	if ch.SkipAutoDownload {
+	if ch.SkipAutoDownload || link.Source == sitePatreon {
 		alreadyPending = pendingFeedVideos(store, ch.ID)
 	}
 	var newPending []VideoInfo
 	for _, video := range videosToDownload {
-		if ch.SkipAutoDownload {
+		if ch.SkipAutoDownload || tooShortToAutoDownload(video) {
 			if _, seen := alreadyPending[video.ID]; !seen {
 				newPending = append(newPending, video)
 			}
@@ -629,14 +638,22 @@ func checkAndQueueChannelLink(ctx context.Context, ch storage.Channel, link stor
 			PublishedAt: video.PublishTime,
 			AddedAt:     time.Now(),
 			IsShort:     video.IsShort,
+
+			ManualDownloadOnly: tooShortToAutoDownload(video),
 		}
 		if err := store.UpsertFeedVideo(ch.ID, fv); err != nil {
 			logScopef("channel", ch.ID, ch.Name, "Failed to track feed video %s: %v", video.ID, err)
 		}
+		linkPatreonPost(store, ch, video)
 	}
 
+	if linkWarning != "" {
+		_ = store.SetChannelError(link.ID, linkWarning)
+	}
 	if len(videosToDownload) == 0 {
-		_ = store.ClearChannelError(link.ID)
+		if linkWarning == "" {
+			_ = store.ClearChannelError(link.ID)
+		}
 		return true
 	}
 
@@ -655,6 +672,7 @@ func checkAndQueueChannelLink(ctx context.Context, ch storage.Channel, link stor
 		notifyNewPendingVideos(downloader.config, store, ch, newPending)
 		return true
 	}
+	notifyNewPendingVideos(downloader.config, store, ch, newPending)
 
 	// Enqueue each eligible video for the download worker.
 	for _, video := range videosToDownload {
@@ -687,8 +705,44 @@ func checkAndQueueChannelLink(ctx context.Context, ch storage.Channel, link stor
 		}
 	}
 
-	_ = store.ClearChannelError(link.ID)
+	if linkWarning == "" {
+		_ = store.ClearChannelError(link.ID)
+	}
 	return true
+}
+
+// youTubeFeedVideos finds a YouTube link's videos published after since. It tries the RSS
+// feed first (one cheap request), then a flat channel listing. YouTube has been answering
+// 404 for many channels' feeds since October 2026, so the fallback is routine rather than
+// exceptional.
+func youTubeFeedVideos(ch storage.Channel, link storage.ChannelLink, since time.Time, store *storage.Storage, downloader *Downloader) (videos []VideoInfo, feedSource string, err error) {
+	videos, err = downloader.GetChannelVideosFromRSS(link.ID, link.URL, since)
+	if err == nil {
+		return videos, "rss", nil
+	}
+	logScopef("channel", ch.ID, ch.Name, "RSS feed unavailable (%v), using channel listing", err)
+	videos, stats, err := downloader.GetChannelVideosFromListing(
+		channelListingURL(link),
+		since,
+		ch.DownloadShorts,
+		pendingFeedVideos(store, ch.ID),
+		func(videoID string) bool { return store.IsVideoDownloaded(ch.ID, videoID) },
+	)
+	if err == nil {
+		logScopef("channel", ch.ID, ch.Name, "Channel listing: %d listed, %d extracted, %d unavailable", stats.Listed, stats.Extracted, stats.Unavailable)
+	}
+	return videos, "channel listing", err
+}
+
+// linkPatreonPost records the Patreon post a YouTube video was embedded in, so both count
+// as the same video.
+func linkPatreonPost(store *storage.Storage, ch storage.Channel, video VideoInfo) {
+	if video.PostID == "" {
+		return
+	}
+	if err := store.LinkVideo(ch.ID, video.ID, video.PostID); err != nil {
+		logScopef("channel", ch.ID, ch.Name, "Failed to link video %s to Patreon post %s: %v", video.ID, video.PostID, err)
+	}
 }
 
 // channelListingURL is the channel's root page, which lists every tab (Videos, Live,
