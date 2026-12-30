@@ -187,7 +187,7 @@ func (s *Storage) AddChannelLink(channelID string, link ChannelLink) error {
 		if ownerPK == channelPK {
 			return nil
 		}
-		return fmt.Errorf("%s is already tracked by another channel", link.URL)
+		return fmt.Errorf("%s is already tracked by another channel; merge the two channels instead", link.URL)
 	}
 	source := sourceIDFor(link.ID)
 	var taken bool
@@ -244,6 +244,49 @@ func (s *Storage) RemoveChannelLink(channelID, source string) error {
 		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM channel_sources WHERE channel_id = ? AND source_id = ?`, channelPK, sourceID); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.notify()
+	return nil
+}
+
+// MergeChannels moves a channel's links and videos into another, which keeps its own name
+// and settings, and removes it. They can't both have a link for the same source.
+func (s *Storage) MergeChannels(intoID, fromID string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	into, ok, err := resolveChannelPK(tx, intoID)
+	if err != nil {
+		return err
+	}
+	from, okFrom, err := resolveChannelPK(tx, fromID)
+	if err != nil {
+		return err
+	}
+	if !ok || !okFrom || into == from {
+		return fmt.Errorf("need two different channels")
+	}
+	var overlap bool
+	if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM channel_sources a JOIN channel_sources b ON b.source_id = a.source_id
+		WHERE a.channel_id = ? AND b.channel_id = ?)`, into, from).Scan(&overlap); err != nil {
+		return err
+	}
+	if overlap {
+		return fmt.Errorf("both channels have a link for the same site")
+	}
+	// Videos the old channel kept indefinitely stay that way under the new one's settings.
+	if _, err := tx.Exec(`UPDATE videos SET disable_pruning = 1
+		WHERE id IN (SELECT video_id FROM channel_videos WHERE channel_id = ?)
+		AND EXISTS (SELECT 1 FROM channels WHERE id = ? AND disable_pruning <> 0)`, from, from); err != nil {
+		return err
+	}
+	if err := foldEntity(tx, "channel", from, into); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

@@ -33,6 +33,7 @@ Primary runtime artifacts:
 - `channel_links.go`: resolving YouTube/Patreon channel URLs and the channel link endpoints
 - `patreon.go`: Patreon post listing and lookup, and Patreon file naming
 - `duplicates.go`: matching a channel's YouTube videos with its Patreon ones, and the review endpoint
+- `channel_merge.go`: merging two channels (files, database, then a duplicate check)
 - `notify.go`: webhook notifications (event types, ntfy and JSON delivery, templates)
 - `scheduler.go`: periodic jobs
 - `downloader.go`: `yt-dlp` interaction and download flow
@@ -122,7 +123,7 @@ Primary runtime artifacts:
 
 ## API Surface (high level)
 
-- Channels: `GET/POST/DELETE /api/channels`, `POST /api/channels/{id}/links`, `DELETE /api/channels/{id}/links/{source}`
+- Channels: `GET/POST/DELETE /api/channels`, `POST /api/channels/{id}/links`, `DELETE /api/channels/{id}/links/{source}`, `POST /api/channels/{id}/merge`
 - Videos: `GET/POST/DELETE /api/videos`
 - Duplicates: `GET/POST /api/duplicates`
 - Config: `GET/PUT /api/config`

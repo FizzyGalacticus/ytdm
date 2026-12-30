@@ -274,6 +274,12 @@ func (api *APIServer) handleChannelByID(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Handle merging: POST /api/channels/{id}/merge
+	if len(parts) == 5 && parts[4] == "merge" {
+		api.handleMergeChannel(w, r, id)
+		return
+	}
+
 	// Handle channel links: POST /api/channels/{id}/links, DELETE /api/channels/{id}/links/{source}
 	if len(parts) >= 5 && parts[4] == "links" {
 		source := ""

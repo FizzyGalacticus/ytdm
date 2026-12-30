@@ -1281,6 +1281,50 @@ function renderEditChannelLinks(ch) {
     document.getElementById('editChannelLinkURL').placeholder = `${missing.map(name => SOURCES[name].label).join(' or ')} URL`;
 }
 
+// Offers the channels that could be merged into the edited one: those without a link for a
+// site it already has.
+function renderMergeChoices(ch) {
+    const sources = channelLinks(ch).map(link => link.source);
+    const choices = Object.values(_channelsByID).filter(other =>
+        other.id !== ch.id && !channelLinks(other).some(link => sources.includes(link.source)));
+    document.getElementById('editChannelMerge').classList.toggle('d-none', choices.length === 0);
+    document.getElementById('editChannelMergeFrom').innerHTML = '<option value="">Merge another channel…</option>'
+        + choices.map(other => `<option value="${attr(other.id)}">${escapeHtml(other.name)} (${channelLinks(other).map(link => sourceInfo(link.source).label).join(', ')})</option>`).join('');
+}
+
+document.getElementById('editChannelMergeBtn').addEventListener('click', async (e) => {
+    const button = e.currentTarget;
+    const id = document.getElementById('editChannelId').value;
+    const into = _channelsByID[id];
+    const from = _channelsByID[document.getElementById('editChannelMergeFrom').value];
+    if (!into || !from) return;
+    const retention = into.disable_pruning
+        ? 'videos are kept indefinitely'
+        : into.retention_days ? `videos are deleted ${into.retention_days} days after download` : 'the default retention applies';
+    if (!confirm(`Merge "${from.name}" into "${into.name}"? Its videos and files move over, and "${from.name}" is removed. The settings of "${into.name}" apply from then on: ${retention}. This can't be undone.`)) return;
+    button.disabled = true;
+    try {
+        const response = await fetch(`${API_BASE}/channels/${id}/merge`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ from: from.id })
+        });
+        const data = await response.json();
+        if (data.success) {
+            showToast('Channels merged');
+            bootstrap.Modal.getInstance(document.getElementById('editChannelModal')).hide();
+            loadChannels();
+            loadStatus();
+            loadDuplicates();
+        } else {
+            showToast(data.message || 'Failed to merge channels', true);
+        }
+    } catch (error) {
+        showToast('Failed to merge channels', true);
+    }
+    button.disabled = false;
+});
+
 // Adds or removes one of the edited channel's links. These save right away, unlike the
 // rest of the form.
 async function changeChannelLink(path, options, message) {
@@ -1296,6 +1340,7 @@ async function changeChannelLink(path, options, message) {
         document.getElementById('editChannelId').value = data.data.id;
         document.getElementById('editChannelLinkURL').value = '';
         renderEditChannelLinks(data.data);
+        renderMergeChoices(data.data);
         loadChannels();
     } catch (error) {
         showToast('Failed to change the channel links', true);
@@ -1352,6 +1397,7 @@ function openEditChannelModal(id) {
     document.getElementById('editChannelPreferPatreon').checked = !!preferPatreon;
     document.getElementById('editChannelLinkURL').value = '';
     renderEditChannelLinks(ch);
+    renderMergeChoices(ch);
 
     const modal = new bootstrap.Modal(document.getElementById('editChannelModal'));
     modal.show();

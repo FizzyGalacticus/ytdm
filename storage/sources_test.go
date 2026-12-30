@@ -287,3 +287,26 @@ func TestLinkVideo(t *testing.T) {
 		t.Fatalf("%d pending videos left after pruning", n)
 	}
 }
+
+func TestMergeChannelsMovesLinksAndVideos(t *testing.T) {
+	s := newTestStore(t)
+	links := bothLinks()
+	must(t, s.AddChannel(Channel{ID: links[0].ID, URL: links[0].URL, Name: "YT"}))
+	must(t, s.AddChannel(Channel{ID: links[1].ID, URL: links[1].URL, Name: "PT", DisablePruning: true}))
+	must(t, s.MarkVideoAsDownloaded(ptChannel, "patreon-1", "b", time.Now()))
+	must(t, s.SetChannelError(ptChannel, "boom"))
+	must(t, s.MergeChannels(ytChannel, ptChannel))
+
+	channels := s.GetChannels()
+	if len(channels) != 1 || channels[0].Name != "YT" || len(channels[0].Links) != 2 || channels[0].LastError != "patreon: boom" {
+		t.Fatalf("channels = %+v", channels)
+	}
+	if dv := channels[0].DownloadedVideos; len(dv) != 1 || !dv[0].DisablePruning {
+		t.Fatalf("downloaded = %+v", dv)
+	}
+
+	must(t, s.AddChannel(Channel{ID: "patreon-9", URL: "https://www.patreon.com/x", Name: "X"}))
+	if err := s.MergeChannels(ytChannel, "patreon-9"); err == nil {
+		t.Fatal("merged two channels that both have a Patreon link")
+	}
+}

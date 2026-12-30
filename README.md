@@ -129,6 +129,8 @@ For channel entries, videos already downloaded and later pruned are tracked in p
 
 A channel can have a YouTube link, a Patreon link, or both. Everything found through either link goes into the same channel and download folder, and the channel's settings apply to both. Each link is checked on its own, so an error on one doesn't hold up the other, and a link added later gets its own scan back to the cutoff date. Add or remove links with the channel's **Edit** button.
 
+If you already added a creator as two channels, open **Edit** on the one to keep and merge the other into it. Its videos and files move over, and the kept channel's name and settings apply from then on, including its retention. Videos from a channel that was kept indefinitely stay protected from pruning.
+
 When a channel has both links, videos that are on both sites are matched so they aren't stored twice:
 
 - A YouTube video embedded in a Patreon post is an exact match.
@@ -329,6 +331,7 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 - `GET /api/channels` - List all channels
 - `POST /api/channels` - Add a channel
 - `POST /api/channels/{id}/links` - Add a link to a channel: `{"url": "https://www.patreon.com/creator"}`
+- `POST /api/channels/{id}/merge` - Move another channel into this one: `{"from": "<channel id>"}`. They can't both have a link for the same site
 - `DELETE /api/channels/{id}/links/{source}` - Remove a channel's `youtube` or `patreon` link. Its downloaded videos are kept, and its pending ones are dropped
 - `DELETE /api/channels/{id}` - Remove a channel
 
