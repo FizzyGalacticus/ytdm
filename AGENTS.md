@@ -33,6 +33,7 @@ Primary runtime artifacts:
 - `notify.go`: webhook notifications (event types, ntfy and JSON delivery, templates)
 - `scheduler.go`: periodic jobs
 - `downloader.go`: `yt-dlp` interaction and download flow
+- `cookies.go`: per-site cookies (YouTube, Patreon) and the temporary jar each yt-dlp run gets
 - `updater.go`: `yt-dlp` auto-update logic
 - `startup_cleanup.go`: startup reconciliation/cleanup
 - `extension_bundle.go`: serves the embedded browser extension (`extension/`) for install from the web UI
@@ -93,7 +94,12 @@ Primary runtime artifacts:
 - Subtitle files are sidecars (`isSidecarFile`) and keep their `.<lang>.srt` suffix through renames (`splitPortableFilename`)
 - Download progress comes from yt-dlp `--progress-template` lines with ytdm prefixes, filtered out of the output the downloader inspects
 
-8. Reconciliation behavior:
+8. Cookies are per site (`cookies.go`):
+- `POST /api/cookies` replaces only the sites its text contains; never let one site's push touch another's file
+- yt-dlp always gets a temporary jar, never the stored file: it writes the jar back, and an expired Patreon session is deleted from it. That deletion is how an expired session is detected, since Patreon answers as if signed out instead of failing
+- YouTube is tried without cookies first; Patreon always uses them from the start
+
+9. Reconciliation behavior:
 - `ReconcileDownloadedVideos` removes orphaned downloaded-video entries whose files are missing
 - Channel records are durable and not auto-removed as "expired"
 

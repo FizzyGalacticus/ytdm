@@ -128,26 +128,6 @@ func (d *Downloader) buildBaseOptions() []string {
 	return options
 }
 
-// buildYtDlpCommand creates a yt-dlp command with cookies injected (if configured).
-// All config fields are read under the config's RLock.
-func (d *Downloader) buildYtDlpCommand(args ...string) *exec.Cmd {
-	cmdArgs := append(d.buildBaseOptions(), args...)
-
-	d.config.RLock()
-	path := d.config.YtDlp.Path
-	cookiesBrowser := d.config.YtDlp.CookiesBrowser
-	cookiesFile := d.config.YtDlp.CookiesFile
-	d.config.RUnlock()
-
-	if cookiesBrowser != "" {
-		cmdArgs = append([]string{"--cookies-from-browser", cookiesBrowser}, cmdArgs...)
-	} else if cookiesFile != "" {
-		cmdArgs = append([]string{"--cookies", cookiesFile}, cmdArgs...)
-	}
-
-	return exec.Command(path, cmdArgs...)
-}
-
 // buildYtDlpCommandNoCookies creates a yt-dlp command without any cookie arguments.
 func (d *Downloader) buildYtDlpCommandNoCookies(args ...string) *exec.Cmd {
 	cmdArgs := append(d.buildBaseOptions(), args...)
@@ -187,36 +167,34 @@ func isAuthError(stderr string) bool {
 // with an auth-related error and cookies are configured, it retries automatically
 // with cookies. A failed run that still produced output is a partial success (e.g. a
 // listing where some videos are members-only) and is not retried: re-running the whole
-// command with cookies doubles the cost and rarely unlocks the failed items. Returns
-// stdout, stderr, and the exec error from the final attempt.
+// command with cookies doubles the cost and rarely unlocks the failed items. Sites that
+// need cookies from the start (see cookiesFirst) run once, with them. args must end with
+// the URL. Returns stdout, stderr, and the exec error from the final attempt.
 func (d *Downloader) runYtDlpWithCookieRetry(args []string) (stdout bytes.Buffer, stderr bytes.Buffer, err error) {
-	cmd := d.buildYtDlpCommandNoCookies(args...)
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	targetURL := args[len(args)-1]
+	site := siteForURL(targetURL)
 
-	err = cmd.Run()
-	if err == nil {
-		return
+	if !d.cookiesFirst(site) {
+		cmd := d.buildYtDlpCommandNoCookies(args...)
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err = cmd.Run()
+		if err == nil || !d.hasCookiesFor(site) || stdout.Len() > 0 || !isAuthError(stderr.String()) {
+			return
+		}
+
+		log.Printf("Auth-related error detected, retrying with cookies...")
+		stdout.Reset()
+		stderr.Reset()
 	}
 
-	d.config.RLock()
-	hasCookies := d.config.YtDlp.CookiesBrowser != "" || d.config.YtDlp.CookiesFile != ""
-	d.config.RUnlock()
-
-	if !hasCookies || stdout.Len() > 0 || !isAuthError(stderr.String()) {
-		return
-	}
-
-	log.Printf("Auth-related error detected, retrying with cookies...")
-	stdout.Reset()
-	stderr.Reset()
-
-	cmd = d.buildYtDlpCommand(args...)
+	cmd, done := d.ytDlpCommandWithCookies(args...)
+	defer done()
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err = cmd.Run()
 	if err != nil && stdout.Len() == 0 {
-		notifyIfCookieProblem(d.config, stderr.String())
+		notifyIfCookieProblem(d.config, stderr.String(), targetURL)
 	}
 	return
 }
@@ -702,7 +680,10 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 		return append(args, "--print", "after_move:%(id)s\t%(title)s", videoURL)
 	}
 
-	// Try without cookies first; on auth errors retry with cookies if configured
+	// Try without cookies first (unless the site needs them from the start); on auth
+	// errors retry with cookies if configured
+	site := siteForURL(videoURL)
+	hasCookies := d.hasCookiesFor(site)
 	var runErr error
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
@@ -713,7 +694,9 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 		usedCookies = withCookies
 		var cmd *exec.Cmd
 		if withCookies {
-			cmd = d.buildYtDlpCommand(argsFor()...)
+			var done func()
+			cmd, done = d.ytDlpCommandWithCookies(argsFor()...)
+			defer done()
 		} else {
 			cmd = d.buildYtDlpCommandNoCookies(argsFor()...)
 		}
@@ -740,15 +723,11 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 		runErr = cmd.Run()
 	}
 
-	tryDownload(false)
+	tryDownload(d.cookiesFirst(site))
 	if runErr != nil {
 		errOutput := strings.TrimSpace(stderr.String())
 
-		d.config.RLock()
-		hasCookies := d.config.YtDlp.CookiesBrowser != "" || d.config.YtDlp.CookiesFile != ""
-		d.config.RUnlock()
-
-		if hasCookies && isAuthError(errOutput) {
+		if hasCookies && !usedCookies && isAuthError(errOutput) {
 			log.Printf("Auth error on download, retrying with cookies...")
 			tryDownload(true)
 			errOutput = strings.TrimSpace(stderr.String())
@@ -784,7 +763,7 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 				}
 				return result, nil
 			}
-			notifyIfCookieProblem(d.config, errOutput)
+			notifyIfCookieProblem(d.config, errOutput, videoURL)
 			return result, fmt.Errorf("yt-dlp download failed: %v, stderr: %s", runErr, errOutput)
 		}
 	}

@@ -16,6 +16,7 @@ type YtDlpConfig struct {
 	UpdateInterval          string `json:"update_interval_seconds"`          // Go duration string (e.g., "24h0m0s")
 	CookiesBrowser          string `json:"cookies_browser"`                  // firefox, chrome, or empty to disable
 	CookiesFile             string `json:"cookies_file"`                     // path to cookies.txt file
+	PatreonCookiesFile      string `json:"patreon_cookies_file"`             // path to Patreon's cookies.txt file
 	ExtractorSleepInterval  string `json:"extractor_sleep_interval_seconds"` // Go duration string
 	DownloadThroughputLimit string `json:"download_throughput_limit"`
 	RestrictFilenames       bool   `json:"restrict_filenames"`

@@ -73,6 +73,7 @@ All configuration can be managed through the web UI or by editing `data/config.j
     "update_interval_seconds": "24h0m0s",
     "cookies_browser": "firefox",
     "cookies_file": "data/cookies.txt",
+    "patreon_cookies_file": "data/cookies-patreon.txt",
     "extractor_sleep_interval_seconds": "0s",
     "download_throughput_limit": "",
     "restrict_filenames": false,
@@ -94,7 +95,8 @@ All configuration can be managed through the web UI or by editing `data/config.j
   - **path**: Path to yt-dlp executable
   - **update_interval_seconds**: How often to auto-update yt-dlp (e.g. `24h0m0s`, `0s` to disable)
   - **cookies_browser**: Extract cookies from browser (`firefox` or `chrome`)
-  - **cookies_file**: Path to Netscape format cookies file
+  - **cookies_file**: Path to Netscape format cookies file for YouTube
+  - **patreon_cookies_file**: Path to Netscape format cookies file for Patreon
   - **extractor_sleep_interval_seconds**: Sleep between extractor requests (e.g. `0s` to disable)
   - **download_throughput_limit**: Limit download speed (e.g. `100K`, `4.2M`)
   - **restrict_filenames**: Use yt-dlp's filename restrictions
@@ -133,7 +135,7 @@ How new channel videos are found:
 
 ## Cookie Support
 
-YouTube may require authentication to avoid rate limiting. Three options:
+YouTube may require authentication to avoid rate limiting, and Patreon needs it for anything that isn't public. Each site's cookies are stored separately (`data/cookies.txt` and `data/cookies-patreon.txt`), and saving one site's cookies never touches the other's. Three options:
 
 ### 1. Browser Cookies (Automatic)
 Select browser in the Configuration tab. Requires the browser to be running and logged into YouTube.
@@ -151,7 +153,7 @@ Example format:
 
 ### 3. Browser Extension Cookie Sync (Automatic, Recommended)
 
-The **ytdm Cookie Sync** extension runs in the background of your everyday browser and checks your YouTube cookies on a configurable interval (default every 30 minutes) and about a minute after YouTube rotates your session. It pushes them to ytdm only when they've changed since its last successful push, which it tracks with a stored hash. This keeps the cookies fresh, so you never have to re-export them by hand. It only pushes while you're signed in to YouTube, so signing out never wipes the cookies already on the server.
+The **ytdm Cookie Sync** extension runs in the background of your everyday browser and checks your YouTube cookies on a configurable interval (default every 30 minutes) and about a minute after YouTube rotates your session. It pushes them to ytdm only when they've changed since its last successful push, which it tracks with a stored hash. This keeps the cookies fresh, so you never have to re-export them by hand. Turn on **Also sync Patreon cookies** in its settings to do the same for Patreon. It only pushes while you're signed in to a site, so signing out never wipes the cookies already on the server.
 
 Install it from the web UI: **Configuration → Cookies** has install buttons for both browsers (the one you're using is highlighted), with step-by-step instructions. ytdm serves the extension itself, so there is nothing to fetch from GitHub.
 
@@ -180,7 +182,7 @@ Notes:
 
 - `/api/cookies` has no authentication, and cookies travel over plain HTTP unless ytdm is behind TLS. Only point the extension at a ytdm instance on a network you trust.
 - If several people run the extension against the same server, the last push wins.
-- Because unchanged cookies aren't re-pushed, changes made on the server side won't be undone until your browser's cookies next change. That includes clearing cookies or yt-dlp writing its own copy back to `data/cookies.txt` after a download. Use **Sync now** in the popup to push immediately.
+- Because unchanged cookies aren't re-pushed, changes made on the server side won't be undone until your browser's cookies next change. That includes clearing cookies. Use **Sync now** in the popup to push immediately.
 - Cookies are read from the browser's default cookie store (not Firefox containers or private windows).
 
 Building it yourself: `task extension:build` writes unpacked builds and zips to `extension/dist/`, `task test:extension` runs its tests, and `task extension:run:firefox` / `task extension:run:chrome` open a throwaway browser profile with it loaded. For a temporary Firefox install, load `extension/dist/firefox/manifest.json` from `about:debugging`.
@@ -247,7 +249,7 @@ ytdm can send a webhook notification when something happens. Configure it in **C
 | `video.downloaded` | A new video finished downloading and is available |
 | `video.pending` | A channel picked up a new video it won't download automatically (auto-download is off, or the video is under 2 minutes). A scan that finds many at once sends one summary instead (`pending_summary_threshold`, default 5). |
 | `download.failed` | A download attempt failed |
-| `cookies.expired` | yt-dlp failed in a way that suggests the YouTube cookies are missing or expired ("confirm you're not a bot", login required, ...) |
+| `cookies.expired` | yt-dlp failed in a way that suggests a site's cookies are missing or expired ("confirm you're not a bot", login required, ...), or Patreon ended the stored session. `{{.Site}}` is `YouTube` or `Patreon`. |
 | `channel.check_failed` | A channel's feed couldn't be fetched |
 
 Each webhook subscribes to any subset of events (no list means all of them). Failure alerts (`download.failed`, `cookies.expired`, `channel.check_failed`) repeat at most once per `repeat_cooldown` (default `6h`) for the same video, channel, or cookies problem.
@@ -332,8 +334,8 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 - `POST /api/notifications/test` - Send a test notification. Body: `{"index": 0}` for a saved webhook, `{"webhook": {...}}` for unsaved settings, or empty for every saved webhook
 
 ### Cookies
-- `POST /api/cookies` - Save cookies: `{"cookie_text": "<netscape cookies>", "source": "Firefox extension"}` (`source` is optional and defaults to `web UI`)
-- `POST /api/cookies/clear` - Clear all cookies
+- `POST /api/cookies` - Save cookies: `{"cookie_text": "<netscape cookies>", "source": "Firefox extension"}` (`source` is optional and defaults to `web UI`). The text may hold YouTube cookies, Patreon cookies, or both; only the sites it contains are replaced
+- `POST /api/cookies/clear` - Clear all cookies, or one site's with `{"site": "patreon"}`
 
 ### Browser Extension
 - `GET /api/extension` - Bundled extension version and download URLs (`chrome_url`, `firefox_url`, `firefox_unsigned_url`, and `firefox_bundled`, false when the Firefox link points at the GitHub release)
@@ -342,7 +344,7 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 - `GET /extension/ytdm-cookie-sync-firefox-unsigned.zip` - Unsigned Firefox build, for temporary loading or Firefox editions that allow unsigned add-ons
 
 ### Status
-- `GET /api/status` - Service status (includes `cookies_updated_at` and `cookies_updated_by`)
+- `GET /api/status` - Service status (includes `cookies` with `updated_at` and `updated_by` per site; `cookies_updated_at` and `cookies_updated_by` are YouTube's)
 - `GET /api/ping` - Lightweight identity check (`{"app": "ytdm"}`, CORS open) used by the extension's server discovery
 
 - `GET /api/status` - Service status (`uptime`, `uptime_seconds`, `started_at`, cached `yt_dlp_version`, ...)
@@ -361,7 +363,8 @@ ytdm/
 ├── data/
 │   ├── config.json      # Application configuration
 │   ├── data.db          # Channel/video state (SQLite; unused with PostgreSQL)
-│   └── cookies.txt      # YouTube cookies
+│   ├── cookies.txt      # YouTube cookies
+│   └── cookies-patreon.txt # Patreon cookies
 ├── downloads/           # Downloaded videos (organized by channel)
 ├── static/
 │   ├── index.html      # Web UI

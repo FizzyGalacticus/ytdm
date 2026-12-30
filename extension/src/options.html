@@ -9,7 +9,7 @@
 <body class="page">
     <main>
         <h1><img src="icons/icon-48.png" alt="" width="28" height="28"> ytdm Cookie Sync</h1>
-        <p class="muted">Keeps the YouTube cookies on your ytdm server fresh by pushing this browser's cookies to it in the background.</p>
+        <p class="muted">Keeps the YouTube (and optionally Patreon) cookies on your ytdm server fresh by pushing this browser's cookies to it in the background.</p>
 
         <div id="youtubeAccess" class="notice" hidden>
             This extension needs access to youtube.com to read your cookies.
@@ -49,7 +49,9 @@
             <label class="check"><input type="checkbox" id="enabled"> Sync cookies automatically</label>
             <label for="intervalMinutes">Check for changed cookies every (minutes)</label>
             <input type="number" id="intervalMinutes" min="1" step="1">
-            <p class="muted">Cookies are checked on this interval and about a minute after YouTube rotates your session, and only pushed when they changed.</p>
+            <p class="muted">Cookies are checked on this interval and about a minute after a site rotates your session, and only pushed when they changed.</p>
+            <label class="check"><input type="checkbox" id="syncPatreon"> Also sync Patreon cookies</label>
+            <p class="muted">Needed to download posts from creators you support. Your browser asks for access to patreon.com when you save.</p>
         </section>
 
         <section>

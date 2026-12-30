@@ -30,7 +30,7 @@ const (
 	EventVideoPending = "video.pending"
 	// EventDownloadFailed fires when a download attempt errors out.
 	EventDownloadFailed = "download.failed"
-	// EventCookiesExpired fires when yt-dlp fails in a way that suggests the YouTube
+	// EventCookiesExpired fires when yt-dlp fails in a way that suggests a site's
 	// cookies are missing, expired, or need refreshing.
 	EventCookiesExpired = "cookies.expired"
 	// EventChannelCheckFailed fires when a channel's feed cannot be fetched.
@@ -148,8 +148,10 @@ type NotificationEvent struct {
 	ImageURL    string    `json:"image_url,omitempty"`
 	PublishDate time.Time `json:"publish_date,omitempty"`
 	Error       string    `json:"error,omitempty"`
-	Count       int       `json:"count,omitempty"` // >1 for a pending summary
-	AppURL      string    `json:"app_url,omitempty"`
+	// Site names the site a cookies alert is about ("YouTube" or "Patreon").
+	Site   string `json:"site,omitempty"`
+	Count  int    `json:"count,omitempty"` // >1 for a pending summary
+	AppURL string `json:"app_url,omitempty"`
 }
 
 // builtinTemplates are the default ntfy messages per event.
@@ -176,8 +178,8 @@ var builtinTemplates = map[string]MessageTemplate{
 		Tags:     []string{"warning"},
 	},
 	EventCookiesExpired: {
-		Title:    "YouTube cookies need attention",
-		Message:  "yt-dlp hit an authentication error, so the YouTube cookies may be missing or expired.\n{{.Error}}",
+		Title:    "{{or .Site `YouTube`}} cookies need attention",
+		Message:  "yt-dlp hit an authentication error, so the {{or .Site `YouTube`}} cookies may be missing or expired.\n{{.Error}}",
 		Click:    "{{.AppURL}}",
 		Priority: 4,
 		Tags:     []string{"cookie", "warning"},
@@ -848,17 +850,23 @@ func isCookieProblem(stderr string) bool {
 	return false
 }
 
-// notifyIfCookieProblem raises a cookies alert (rate-limited by the repeat cooldown)
-// when a failed yt-dlp run's output suggests the cookies need refreshing.
-func notifyIfCookieProblem(cfg *Config, stderr string) {
-	if !isCookieProblem(stderr) {
-		return
+// notifyIfCookieProblem raises a cookies alert when a failed yt-dlp run's output suggests
+// the cookies need refreshing.
+func notifyIfCookieProblem(cfg *Config, stderr, targetURL string) {
+	if isCookieProblem(stderr) {
+		notifyCookieProblem(cfg, siteForFailure(stderr, targetURL), stderr)
 	}
+}
+
+// notifyCookieProblem raises a cookies alert for one site, rate-limited per site by the
+// repeat cooldown.
+func notifyCookieProblem(cfg *Config, site, detail string) {
 	notifier.Notify(cfg, NotificationEvent{
 		Event: EventCookiesExpired,
 		Scope: "system",
-		Error: firstLines(strings.TrimSpace(stderr), 3, 400),
-	}, EventCookiesExpired)
+		Site:  siteLabel(site),
+		Error: firstLines(strings.TrimSpace(detail), 3, 400),
+	}, EventCookiesExpired+":"+site)
 }
 
 func firstLines(s string, maxLines, maxLen int) string {

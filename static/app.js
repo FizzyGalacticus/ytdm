@@ -412,11 +412,12 @@ async function loadStatus() {
                 ${data.data.database ? `<span class="ms-3"><strong>Database:</strong> ${escapeHtml(data.data.database === 'postgres' ? 'PostgreSQL' : 'SQLite')}</span>` : ''}
                 ${data.data.database_warning ? `<span class="badge bg-warning text-dark ms-3" title="${attr(data.data.database_warning)}"><i class="bi bi-exclamation-triangle me-1"></i>Database fallback</span>` : ''}
             `;
-            const cookiesUpdatedAt = data.data.cookies_updated_at;
-            const cookiesUpdatedBy = data.data.cookies_updated_by;
-            document.getElementById('cookiesLastUpdated').textContent = cookiesUpdatedAt
-                ? `${new Date(cookiesUpdatedAt).toLocaleString()}${cookiesUpdatedBy ? ` via ${cookiesUpdatedBy}` : ''}`
-                : 'never';
+            const describeCookies = (updatedAt, updatedBy) => (updatedAt
+                ? `${new Date(updatedAt).toLocaleString()}${updatedBy ? ` via ${updatedBy}` : ''}`
+                : 'never');
+            document.getElementById('cookiesLastUpdated').textContent = describeCookies(data.data.cookies_updated_at, data.data.cookies_updated_by);
+            const patreonCookies = data.data.cookies?.patreon || {};
+            document.getElementById('patreonCookiesLastUpdated').textContent = describeCookies(patreonCookies.updated_at, patreonCookies.updated_by);
         }
     } catch (error) {
         document.getElementById('status').innerHTML = '<span class="badge bg-danger">Error</span>';
@@ -999,19 +1000,7 @@ document.getElementById('saveCookiesBtn').addEventListener('click', async () => 
         return;
     }
 
-    // Check if cookies already exist
-    let confirmMessage = 'Save these cookies?';
-    try {
-        const response = await fetch(`${API_BASE}/config`);
-        const data = await response.json();
-        if (data.data && data.data.yt_dlp && data.data.yt_dlp.cookies_file) {
-            confirmMessage = 'This will overwrite your existing cookies. Continue?';
-        }
-    } catch (e) {
-        // Continue regardless
-    }
-
-    if (!confirm(confirmMessage)) {
+    if (!confirm('Save these cookies? They replace the stored cookies for the sites they belong to.')) {
         return;
     }
 

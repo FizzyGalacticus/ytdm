@@ -133,9 +133,7 @@ func (d *Downloader) getChannelVideosFromListing(memory *listingMemory, now time
 		return nil, stats, fmt.Errorf("failed to parse channel listing: %v", err)
 	}
 
-	d.config.RLock()
-	hasCookies := d.config.YtDlp.CookiesBrowser != "" || d.config.YtDlp.CookiesFile != ""
-	d.config.RUnlock()
+	hasCookies := d.hasCookiesFor(siteForURL(channelURL))
 
 	var videos []VideoInfo
 	seen := map[string]bool{}

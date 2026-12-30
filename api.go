@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,9 +41,8 @@ type APIServer struct {
 	server  *http.Server
 	logs    *LogBuffer
 
-	cookiesMu        sync.Mutex
-	cookiesUpdatedAt time.Time
-	cookiesUpdatedBy string
+	cookiesMu      sync.Mutex
+	cookiesUpdates map[string]cookiesUpdateInfo // by site
 }
 
 // cookiesSourceWebUI is recorded when a cookies POST doesn't name its source.
@@ -1054,6 +1054,7 @@ func (api *APIServer) getConfig(w http.ResponseWriter, r *http.Request) {
 			"update_interval_seconds":          api.config.YtDlp.UpdateInterval,
 			"cookies_browser":                  api.config.YtDlp.CookiesBrowser,
 			"cookies_file":                     api.config.YtDlp.CookiesFile,
+			"patreon_cookies_file":             api.config.YtDlp.PatreonCookiesFile,
 			"extractor_sleep_interval_seconds": api.config.YtDlp.ExtractorSleepInterval,
 			"download_throughput_limit":        api.config.YtDlp.DownloadThroughputLimit,
 			"restrict_filenames":               api.config.YtDlp.RestrictFilenames,
@@ -1128,6 +1129,9 @@ func (api *APIServer) updateConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if val, ok := ytDlpRaw["cookies_file"].(string); ok {
 			api.config.YtDlp.CookiesFile = val
+		}
+		if val, ok := ytDlpRaw["patreon_cookies_file"].(string); ok {
+			api.config.YtDlp.PatreonCookiesFile = val
 		}
 		if val, ok := ytDlpRaw["extractor_sleep_interval_seconds"].(string); ok {
 			api.config.YtDlp.ExtractorSleepInterval = val
@@ -1214,7 +1218,8 @@ func (api *APIServer) updateConfig(w http.ResponseWriter, r *http.Request) {
 	api.sendSuccess(w, map[string]string{"message": "Configuration updated and reloaded"})
 }
 
-// handleCookies handles POST requests to save Netscape format cookies
+// handleCookies handles POST requests to save Netscape format cookies. Cookies are stored
+// per site, and only the sites present in the request are replaced.
 func (api *APIServer) handleCookies(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		api.sendError(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -1232,85 +1237,115 @@ func (api *APIServer) handleCookies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Save cookies to data/cookies.txt
-	cookiePath := "data/cookies.txt"
-	if err := os.WriteFile(cookiePath, []byte(req.CookieText), 0644); err != nil {
-		api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to save cookies: %v", err))
-		return
-	}
-
 	source := strings.TrimSpace(req.Source)
 	if source == "" {
 		source = cookiesSourceWebUI
 	}
-	api.recordCookiesUpdate(time.Now(), source)
 
-	// Update config to use the cookies file
-	api.config.Lock()
-	api.config.YtDlp.CookiesBrowser = ""
-	api.config.YtDlp.CookiesFile = "data/cookies.txt"
-	api.config.Unlock()
+	parts := splitCookiesBySite(req.CookieText)
+	saved := []string{}
+	for _, site := range cookieSites {
+		text, ok := parts[site]
+		if !ok {
+			continue
+		}
+		path, err := writeCookiesFile(site, text)
+		if err != nil {
+			api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to save cookies: %v", err))
+			return
+		}
+		api.config.Lock()
+		if site == sitePatreon {
+			api.config.YtDlp.PatreonCookiesFile = path
+		} else {
+			api.config.YtDlp.CookiesBrowser = ""
+			api.config.YtDlp.CookiesFile = path
+		}
+		api.config.Unlock()
+		api.recordCookiesUpdate(site, time.Now(), source)
+		saved = append(saved, site)
+	}
 
 	// Save config to disk
 	if err := api.config.Save("data/config.json"); err != nil {
 		log.Printf("Warning: Failed to save config: %v", err)
 	}
 
-	api.sendSuccess(w, map[string]string{"message": "Cookies saved successfully"})
+	api.sendSuccess(w, map[string]any{"message": "Cookies saved successfully", "sites": saved})
 }
 
-// handleClearCookies handles POST requests to clear all cookies
+// handleClearCookies handles POST requests to clear cookies: one site's when the body
+// names it ({"site": "patreon"}), otherwise every site's.
 func (api *APIServer) handleClearCookies(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		api.sendError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
-	// Clear cookies file
-	cookiePath := "data/cookies.txt"
-	if err := os.WriteFile(cookiePath, []byte("# Netscape HTTP Cookie File\n# Cookies cleared\n"), 0644); err != nil {
-		api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to clear cookies: %v", err))
+	var req struct {
+		Site string `json:"site"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		api.sendError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
 		return
 	}
+	sites := cookieSites
+	if req.Site != "" {
+		if !slices.Contains(cookieSites, req.Site) {
+			api.sendError(w, http.StatusBadRequest, fmt.Sprintf("Unknown site %q", req.Site))
+			return
+		}
+		sites = []string{req.Site}
+	}
 
-	// Update config to disable cookies
-	api.config.Lock()
-	api.config.YtDlp.CookiesBrowser = ""
-	api.config.YtDlp.CookiesFile = ""
-	api.config.Unlock()
+	for _, site := range sites {
+		if _, err := writeCookiesFile(site, netscapeCookieHeader+"# Cookies cleared\n"); err != nil {
+			api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to clear cookies: %v", err))
+			return
+		}
+		api.config.Lock()
+		if site == sitePatreon {
+			api.config.YtDlp.PatreonCookiesFile = ""
+		} else {
+			api.config.YtDlp.CookiesBrowser = ""
+			api.config.YtDlp.CookiesFile = ""
+		}
+		api.config.Unlock()
+		api.recordCookiesUpdate(site, time.Time{}, "")
+	}
 
 	// Save config to disk
 	if err := api.config.Save("data/config.json"); err != nil {
 		log.Printf("Warning: Failed to save config: %v", err)
 	}
 
-	api.recordCookiesUpdate(time.Time{}, "")
-
 	api.sendSuccess(w, map[string]string{"message": "Cookies cleared successfully"})
 }
 
-// recordCookiesUpdate remembers when and by whom the cookies file was last written, so the
-// UI can show whether a browser extension is keeping it fresh. A zero time clears it.
-func (api *APIServer) recordCookiesUpdate(at time.Time, source string) {
+// recordCookiesUpdate remembers when and by whom a site's cookies were last written, so the
+// UI can show whether a browser extension is keeping them fresh. A zero time clears it.
+func (api *APIServer) recordCookiesUpdate(site string, at time.Time, source string) {
 	api.cookiesMu.Lock()
 	defer api.cookiesMu.Unlock()
-	api.cookiesUpdatedAt = at
-	api.cookiesUpdatedBy = source
+	if api.cookiesUpdates == nil {
+		api.cookiesUpdates = map[string]cookiesUpdateInfo{}
+	}
+	api.cookiesUpdates[site] = cookiesUpdateInfo{at: at, source: source}
 }
 
-// cookiesUpdate returns the last recorded cookies write. Before anything is pushed in this
-// process (e.g. right after a restart) it falls back to the cookies file's mtime with an
-// unknown source.
-func (api *APIServer) cookiesUpdate() (time.Time, string) {
+// cookiesUpdate returns a site's last recorded cookies write. Before anything is pushed in
+// this process (e.g. right after a restart) it falls back to the cookies file's mtime with
+// an unknown source.
+func (api *APIServer) cookiesUpdate(site string) (time.Time, string) {
 	api.cookiesMu.Lock()
-	at, source := api.cookiesUpdatedAt, api.cookiesUpdatedBy
+	update := api.cookiesUpdates[site]
 	api.cookiesMu.Unlock()
-	if !at.IsZero() {
-		return at, source
+	if !update.at.IsZero() {
+		return update.at, update.source
 	}
 
 	api.config.RLock()
-	cookiesFile := api.config.YtDlp.CookiesFile
+	cookiesFile := api.config.cookiesFileFor(site)
 	api.config.RUnlock()
 	if cookiesFile == "" {
 		return time.Time{}, ""
@@ -1332,9 +1367,12 @@ func (api *APIServer) handlePing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	api.sendSuccess(w, map[string]string{
+	api.sendSuccess(w, map[string]any{
 		"app":              "ytdm",
 		"app_commit_short": getShortAppCommit(),
+		// Sites whose cookies are stored separately. Older servers don't send this and
+		// would overwrite the YouTube cookies with another site's.
+		"cookie_sites": cookieSites,
 	})
 }
 
@@ -1364,12 +1402,18 @@ func (api *APIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		status["database_warning"] = w
 	}
 
-	cookiesAt, cookiesBy := api.cookiesUpdate()
-	status["cookies_updated_at"] = ""
-	if !cookiesAt.IsZero() {
-		status["cookies_updated_at"] = cookiesAt.Format(time.RFC3339)
+	cookies := map[string]map[string]string{}
+	for _, site := range cookieSites {
+		at, by := api.cookiesUpdate(site)
+		cookies[site] = map[string]string{"updated_at": "", "updated_by": by}
+		if !at.IsZero() {
+			cookies[site]["updated_at"] = at.Format(time.RFC3339)
+		}
 	}
-	status["cookies_updated_by"] = cookiesBy
+	status["cookies"] = cookies
+	// The YouTube cookies' fields, from before cookies were tracked per site.
+	status["cookies_updated_at"] = cookies[siteYouTube]["updated_at"]
+	status["cookies_updated_by"] = cookies[siteYouTube]["updated_by"]
 
 	api.sendSuccess(w, status)
 }

@@ -206,3 +206,17 @@ test('shows and saves the YouTube button setting', async () => {
     await elements.saveBtn.click();
     assert.equal(storage.showYouTubeButton, true);
 });
+
+test('enabling Patreon sync asks for patreon.com access and is saved', async () => {
+    const { elements, storage, calls } = await loadOptions({ storage: { serverUrl: SERVER_URL } });
+    assert.equal(elements.syncPatreon.checked, false);
+
+    elements.syncPatreon.checked = true;
+    await elements.saveBtn.click();
+    await elements.saveBtn.click();
+    assert.deepEqual(calls.permissionRequests, [
+        { origins: ['http://nas.local/*', '*://*.patreon.com/*'] },
+        { origins: ['http://nas.local/*'] },
+    ]);
+    assert.equal(storage.syncPatreon, true);
+});

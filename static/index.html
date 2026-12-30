@@ -548,7 +548,7 @@
                                                 <div class="col-12">
                                                     <div class="alert alert-info mb-0">
                                                         <strong>Cookies (Optional)</strong><br>
-                                                        <small>Use cookies to bypass YouTube's "sign in to confirm you're not a bot" errors.</small>
+                                                        <small>Use cookies to bypass YouTube's "sign in to confirm you're not a bot" errors, and to download posts from the Patreon creators you support. Each site's cookies are stored separately.</small>
                                                     </div>
                                                 </div>
                                                 <div class="col-md-6">
@@ -563,7 +563,7 @@
                                                 <div class="col-12">
                                                     <label for="cookiesPaste" class="form-label">Or Paste Cookies (Netscape Format)</label>
                                                     <textarea class="form-control" id="cookiesPaste" rows="6" placeholder="# Netscape HTTP Cookie File&#10;# Paste your cookies here...&#10;.youtube.com	TRUE	/	TRUE	1800000000	COOKIE_NAME	cookie_value"></textarea>
-                                                    <small class="text-muted">Paste the contents of a Netscape format cookies file</small>
+                                                    <small class="text-muted">Paste the contents of a Netscape format cookies file, for YouTube, Patreon, or both</small>
                                                     <div class="mt-2">
                                                         <button type="button" class="btn btn-sm btn-secondary" id="saveCookiesBtn"><i class="bi bi-save"></i> Save Pasted Cookies</button>
                                                         <button type="button" class="btn btn-sm btn-danger" id="clearCookiesBtn"><i class="bi bi-trash"></i> Clear All Cookies</button>
@@ -571,7 +571,7 @@
                                                 </div>
                                                 <div class="col-12">
                                                     <label class="form-label">Or Sync Automatically With The Browser Extension</label>
-                                                    <p class="mb-2"><small>The ytdm Cookie Sync extension pushes your YouTube cookies here in the background, so they never go stale, and adds an <strong>Add to ytdm</strong> button on YouTube.
+                                                    <p class="mb-2"><small>The ytdm Cookie Sync extension pushes your YouTube (and optionally Patreon) cookies here in the background, so they never go stale, and adds an <strong>Add to ytdm</strong> button on YouTube.
                                                         <span id="extensionVersion" class="text-muted"></span></small></p>
                                                     <div class="d-flex flex-wrap gap-2 mb-2">
                                                         <a class="btn btn-sm btn-outline-primary" id="extensionFirefoxBtn" href="/extension/ytdm-cookie-sync-firefox.xpi"><i class="bi bi-browser-firefox"></i> Install for Firefox</a>
@@ -602,7 +602,7 @@
                                                     </details>
                                                     <p class="mb-1"><small>After installing, the extension's settings page opens and looks for this server. Pick it, or enter the address below, and approve the permission prompt.</small></p>
                                                     <p class="mb-1"><small>Server address for the extension: <code id="extensionServerUrl"></code></small></p>
-                                                    <p class="mb-0"><small>Cookies last updated: <span id="cookiesLastUpdated">never</span></small></p>
+                                                    <p class="mb-0"><small>Cookies last updated: YouTube <span id="cookiesLastUpdated">never</span>, Patreon <span id="patreonCookiesLastUpdated">never</span></small></p>
                                                 </div>
 
                                             </div>

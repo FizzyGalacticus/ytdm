@@ -211,3 +211,13 @@ test('other menu items are ignored, and an unreachable tab does not throw', asyn
     await closedTab.listeners['contextMenus.onClicked']({ menuItemId: 'ytdm-add-video-link', linkUrl: 'https://youtu.be/dQw4w9WgXcQ' }, { id: 9 });
     assert.equal(closedTab.calls.fetch.length, 1);
 });
+
+test('a Patreon session change syncs only when Patreon is enabled', async () => {
+    for (const [syncPatreon, alarms] of [[true, 1], [false, 0]]) {
+        const { listeners, calls } = loadBackground({ storage: { serverUrl: SERVER_URL, syncPatreon } });
+        await listeners['cookies.onChanged'](authCookieChange({ domain: '.patreon.com', name: 'session_id' }));
+        await listeners['cookies.onChanged'](authCookieChange({ domain: '.patreon.com', name: 'a_csrf' }));
+
+        assert.equal(calls.alarmsCreated.length, alarms);
+    }
+});
