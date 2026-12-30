@@ -177,6 +177,29 @@ func mergeDatabase(src, dst *Storage, keepExisting bool) (CopyResult, error) {
 	}
 	add(ivtCount)
 
+	dr := tables["duplicate_reviews"]
+	drCount := TableCopyCount{Table: "duplicate_reviews"}
+	for _, row := range dr.rows {
+		a, okA := videoMap[toInt64(row[dr.idx("video_id")])]
+		b, okB := videoMap[toInt64(row[dr.idx("other_video_id")])]
+		if !okA || !okB || a == b {
+			continue
+		}
+		values := append([]any(nil), row...)
+		values[dr.idx("video_id")], values[dr.idx("other_video_id")] = min(a, b), max(a, b)
+		// An answer given on either side stands.
+		res, err := tx.Exec(insertSQL("duplicate_reviews", dr.cols)+` ON CONFLICT (video_id, other_video_id) DO UPDATE
+			SET status = excluded.status WHERE duplicate_reviews.status = 'open' AND excluded.status = 'dismissed'`, values...)
+		if err != nil {
+			return result, fmt.Errorf("merging duplicate reviews: %w", err)
+		}
+		drCount.Rows++
+		if n, _ := res.RowsAffected(); n > 0 {
+			drCount.Inserted++
+		}
+	}
+	add(drCount)
+
 	// json_import_state: once either side imported the legacy file, it stays imported.
 	js := tables["json_import_state"]
 	jsCount := TableCopyCount{Table: "json_import_state"}

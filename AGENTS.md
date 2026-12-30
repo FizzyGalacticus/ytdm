@@ -32,6 +32,7 @@ Primary runtime artifacts:
 - `database.go`: backend selection from env vars and the `ytdm migrate-db` command
 - `channel_links.go`: resolving YouTube/Patreon channel URLs and the channel link endpoints
 - `patreon.go`: Patreon post listing and lookup, and Patreon file naming
+- `duplicates.go`: matching a channel's YouTube videos with its Patreon ones, and the review endpoint
 - `notify.go`: webhook notifications (event types, ntfy and JSON delivery, templates)
 - `scheduler.go`: periodic jobs
 - `downloader.go`: `yt-dlp` interaction and download flow
@@ -114,10 +115,16 @@ Primary runtime artifacts:
 - yt-dlp's own ID for a Patreon video is ambiguous, so ytdm writes its ID into the output pattern and `--print` template itself
 - `videos.primary_source_id` is the source whose copy is downloaded and whose ID names the files
 
+11. Duplicate matching (`duplicates.go`):
+- Never delete a file because of a match. Only an explicit answer to `POST /api/duplicates` does, and only when the kept copy is downloaded
+- Only equal title words and numbers, near-equal lengths, and close dates link two uploads automatically (`sameVideo`). Anything less certain is downloaded and put in `duplicate_reviews`
+- Matching runs for each newly found video on either link, so it works whichever copy appears first. Dismissed pairs stay recorded so they aren't raised again
+
 ## API Surface (high level)
 
 - Channels: `GET/POST/DELETE /api/channels`, `POST /api/channels/{id}/links`, `DELETE /api/channels/{id}/links/{source}`
 - Videos: `GET/POST/DELETE /api/videos`
+- Duplicates: `GET/POST /api/duplicates`
 - Config: `GET/PUT /api/config`
 - Cookies: `POST /api/cookies`, `POST /api/cookies/clear`
 - Status: `GET /api/status`, `GET /api/downloads` (queue and progress), `GET /api/downloads/recent` (recently downloaded videos), `GET /health`

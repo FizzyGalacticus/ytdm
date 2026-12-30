@@ -644,6 +644,88 @@ async function loadChannels() {
     }
 }
 
+let _duplicates = [];
+
+// Load the pairs of videos waiting for a same-or-different decision
+async function loadDuplicates() {
+    const card = document.getElementById('duplicatesCard');
+    try {
+        const response = await fetch(`${API_BASE}/duplicates`);
+        const data = await response.json();
+        _duplicates = (data.success && data.data) || [];
+        card.classList.toggle('d-none', _duplicates.length === 0);
+        document.getElementById('duplicatesList').innerHTML = _duplicates.map(renderDuplicate).join('');
+    } catch (error) {
+        console.error('Failed to load duplicates:', error);
+    }
+}
+
+function formatLength(seconds) {
+    if (!seconds) return 'Unknown length';
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor(seconds / 60) % 60;
+    const s = String(seconds % 60).padStart(2, '0');
+    return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+}
+
+function renderDuplicate(pair, index) {
+    const copies = pair.videos.map((video, i) => {
+        const other = pair.videos[1 - i];
+        // Keeping a copy that isn't on disk would leave neither.
+        const blocked = other.status === 'downloaded' && video.status !== 'downloaded';
+        const published = isSetDate(video.publish_date)
+            ? new Date(video.publish_date).toLocaleDateString(undefined, { timeZone: 'UTC' })
+            : 'Unknown date';
+        return `
+            <div class="col-md-6">
+                <div class="d-flex align-items-start mb-2">
+                    ${videoPageLink(video.id)}
+                    <div>
+                        <strong>${escapeHtml(video.title || video.id)}</strong>
+                        <div class="small text-muted">${escapeHtml(sourceInfo(video.source).label)} · ${formatLength(video.duration)} · Published ${escapeHtml(published)} · ${video.status === 'downloaded' ? 'Downloaded' : 'Not downloaded'}</div>
+                    </div>
+                </div>
+                <button class="btn btn-outline-danger btn-sm" onclick="resolveDuplicate(${index}, ${i})" ${blocked ? 'disabled title="Available once this copy is downloaded"' : ''}>
+                    Keep only the ${escapeHtml(sourceInfo(video.source).label)} copy
+                </button>
+            </div>`;
+    }).join('');
+    return `
+        <div class="border-top border-secondary py-3">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <span class="small text-muted">${escapeHtml(pair.channel_name)}</span>
+                <button class="btn btn-success btn-sm" onclick="resolveDuplicate(${index})">Keep both</button>
+            </div>
+            <div class="row g-3">${copies}</div>
+        </div>`;
+}
+
+// Answer a possible duplicate: keep one copy (by position), or both
+async function resolveDuplicate(index, keepIndex) {
+    const pair = _duplicates[index];
+    if (!pair) return;
+    const body = { video_ids: pair.videos.map(video => video.id) };
+    if (keepIndex !== undefined) {
+        const drop = pair.videos[1 - keepIndex];
+        const files = drop.status === 'downloaded' ? ' Its downloaded files will be deleted.' : '';
+        if (!confirm(`Remove the ${sourceInfo(drop.source).label} copy, "${drop.title || drop.id}"?${files}`)) return;
+        body.keep = pair.videos[keepIndex].id;
+    }
+    try {
+        const response = await fetch(`${API_BASE}/duplicates`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        });
+        const data = await response.json();
+        showToast(data.success ? data.data.message : (data.message || 'Failed to save'), !data.success);
+        loadDuplicates();
+        loadChannels();
+    } catch (error) {
+        showToast('Failed to save', true);
+    }
+}
+
 function renderVideoRow(vid) {
     const hasError = vid.last_error && vid.last_error.trim().length > 0;
     const downloadedCount = (vid.downloaded_videos || []).length;
@@ -1248,7 +1330,7 @@ function openEditChannelModal(id) {
     }
     const { name, retention_days: retentionDays, disable_pruning: disablePruning, cutoff_date: cutoffDate,
         video_quality: videoQuality, video_format: videoFormat, download_shorts: downloadShorts,
-        skip_auto_download: skipAutoDownload, disable_notifications: disableNotifications } = ch;
+        skip_auto_download: skipAutoDownload, disable_notifications: disableNotifications, prefer_patreon: preferPatreon } = ch;
     document.getElementById('editChannelId').value = id;
     document.getElementById('editChannelName').value = name;
     document.getElementById('editChannelRetention').value = retentionDays || '';
@@ -1267,6 +1349,7 @@ function openEditChannelModal(id) {
     document.getElementById('editChannelDownloadShorts').checked = downloadShorts || false;
     document.getElementById('editChannelAutoDownload').checked = !skipAutoDownload;
     document.getElementById('editChannelNotify').checked = !disableNotifications;
+    document.getElementById('editChannelPreferPatreon').checked = !!preferPatreon;
     document.getElementById('editChannelLinkURL').value = '';
     renderEditChannelLinks(ch);
 
@@ -1294,6 +1377,7 @@ document.getElementById('saveChannelEditsBtn').addEventListener('click', async (
         download_shorts: downloadShorts,
         skip_auto_download: skipAutoDownload,
         disable_notifications: disableNotifications,
+        prefer_patreon: document.getElementById('editChannelPreferPatreon').checked,
     };
 
     // Only include cutoff date if it's set
@@ -1759,6 +1843,7 @@ document.getElementById('downloads-tab').addEventListener('shown.bs.tab', () => 
 // before videos are rendered (prevents missing Move/Convert buttons on first paint).
 loadStatus();
 loadChannels().then(loadVideos);
+loadDuplicates();
 loadConfig();
 loadDatabaseInfo();
 loadLogs();
@@ -1768,6 +1853,7 @@ loadRecentDownloads();
 // Refresh data every 30 seconds
 setInterval(() => {
     loadStatus();
+    loadDuplicates();
     loadChannels().then(loadVideos);
     loadLogs();
     loadRecentDownloads();

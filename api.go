@@ -89,6 +89,7 @@ func (api *APIServer) routes() http.Handler {
 	// API endpoints
 	mux.HandleFunc("/api/channels", api.handleChannels)
 	mux.HandleFunc("/api/channels/", api.handleChannelByID)
+	mux.HandleFunc("/api/duplicates", api.handleDuplicates)
 	mux.HandleFunc("/api/videos/convert-to-channel", api.handleConvertToChannel)
 	mux.HandleFunc("/api/videos", api.handleVideos)
 	mux.HandleFunc("/api/videos/", api.handleVideoByID)
@@ -343,6 +344,7 @@ func (api *APIServer) updateChannel(w http.ResponseWriter, r *http.Request, id s
 		// Pointer so clients that predate the field don't silently re-enable
 		// notifications for a channel that opted out.
 		DisableNotifications *bool `json:"disable_notifications"`
+		PreferPatreon        *bool `json:"prefer_patreon"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&updateData); err != nil {
@@ -357,6 +359,13 @@ func (api *APIServer) updateChannel(w http.ResponseWriter, r *http.Request, id s
 	if updateData.DisableNotifications != nil {
 		if err := api.storage.SetChannelNotificationsDisabled(id, *updateData.DisableNotifications); err != nil {
 			api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to update channel notifications: %v", err))
+			return
+		}
+	}
+
+	if updateData.PreferPatreon != nil {
+		if err := api.storage.SetChannelPreferPatreon(id, *updateData.PreferPatreon); err != nil {
+			api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to update channel: %v", err))
 			return
 		}
 	}

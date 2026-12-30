@@ -251,6 +251,14 @@
                     </div>
                 </div>
 
+                <div class="card mb-3 d-none" id="duplicatesCard">
+                    <div class="card-body">
+                        <h5 class="card-title mb-1">Possible Duplicates</h5>
+                        <p class="small text-muted mb-2">These look like the same video on YouTube and Patreon. Both are kept until you choose.</p>
+                        <div id="duplicatesList"></div>
+                    </div>
+                </div>
+
                 <div class="card mb-4">
                     <div class="card-body">
                         <div class="d-flex justify-content-between align-items-center mb-2">
@@ -799,6 +807,15 @@
                                     Send notifications
                                 </label>
                             </div>
+                        </div>
+                        <div class="mb-3">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="editChannelPreferPatreon">
+                                <label class="form-check-label" for="editChannelPreferPatreon">
+                                    Prefer the Patreon copy
+                                </label>
+                            </div>
+                            <small class="text-muted">When a video is on both sites and neither copy is downloaded yet. Otherwise the first one found is used</small>
                         </div>
                     </form>
                 </div>

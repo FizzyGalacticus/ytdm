@@ -33,6 +33,7 @@ type FeedVideo struct {
 	AddedAt            time.Time `json:"added_at"`
 	IsShort            bool      `json:"is_short,omitempty"`
 	ManualDownloadOnly bool      `json:"manual_download_only,omitempty"`
+	Duration           int       `json:"duration,omitempty"` // seconds, when known
 }
 
 // DownloadedVideo tracks a downloaded video with its download date.
@@ -67,6 +68,9 @@ type Channel struct {
 	BacklogScanComplete bool              `json:"backlog_scan_complete,omitempty"`
 	// DisableNotifications opts this channel out of new-video webhook notifications.
 	DisableNotifications bool `json:"disable_notifications"`
+	// PreferPatreon uses Patreon's copy when a video is on both Patreon and YouTube and
+	// neither copy is downloaded yet, instead of whichever was found first.
+	PreferPatreon bool `json:"prefer_patreon"`
 	// Links are the places this channel publishes, YouTube first. LastChecked, LastError,
 	// and BacklogScanComplete above summarize them.
 	Links []ChannelLink `json:"links,omitempty"`

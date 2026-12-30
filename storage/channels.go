@@ -123,7 +123,7 @@ func (s *Storage) UpsertFeedVideo(channelID string, video FeedVideo) error {
 		if _, err := insertChannelVideo(tx, channelPK, importVideoRow{
 			sourceVideoID: video.ID, title: video.Title, publishDate: video.PublishedAt,
 			status: "pending", addedAt: video.AddedAt, isShort: video.IsShort,
-			manualDownloadOnly: video.ManualDownloadOnly, url: video.URL,
+			manualDownloadOnly: video.ManualDownloadOnly, url: video.URL, duration: video.Duration,
 		}); err != nil {
 			return err
 		}
@@ -132,10 +132,11 @@ func (s *Storage) UpsertFeedVideo(channelID string, video FeedVideo) error {
 
 	res, err := tx.Exec(`UPDATE videos SET
 		title = ?, publish_date = ?, added_at = ?, is_short = ?,
-		manual_download_only = CASE WHEN ? <> 0 THEN 1 ELSE manual_download_only END
+		manual_download_only = CASE WHEN ? <> 0 THEN 1 ELSE manual_download_only END,
+		duration = CASE WHEN ? > 0 THEN ? ELSE duration END
 		WHERE id = ? AND status = 'pending'`,
 		video.Title, timeToNull(video.PublishedAt), timeToNull(video.AddedAt), video.IsShort,
-		video.ManualDownloadOnly, existingPK)
+		video.ManualDownloadOnly, video.Duration, video.Duration, existingPK)
 	if err != nil {
 		return err
 	}

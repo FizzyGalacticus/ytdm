@@ -129,6 +129,15 @@ For channel entries, videos already downloaded and later pruned are tracked in p
 
 A channel can have a YouTube link, a Patreon link, or both. Everything found through either link goes into the same channel and download folder, and the channel's settings apply to both. Each link is checked on its own, so an error on one doesn't hold up the other, and a link added later gets its own scan back to the cutoff date. Add or remove links with the channel's **Edit** button.
 
+When a channel has both links, videos that are on both sites are matched so they aren't stored twice:
+
+- A YouTube video embedded in a Patreon post is an exact match.
+- Separate uploads count as the same video when their titles match (ignoring words like "early access" or "ad-free"), their lengths are within 5 seconds, and they were published within 30 days of each other. The copy found first is used and the other isn't downloaded. Turn on **Prefer the Patreon copy** in the channel's settings to use Patreon's when neither is downloaded yet.
+- Less certain matches are downloaded and listed under **Possible Duplicates** on the Channels tab, where you can keep one copy or both. If Patreon is preferred but the YouTube copy is already downloaded, the pair is listed there too.
+- Similar titles with clearly different lengths, such as an extended cut, are both kept.
+
+ytdm never deletes a file because of a match. That only happens when you choose which copy to keep.
+
 How new channel videos are found:
 
 - ytdm first asks YouTube's RSS feed for the channel (one cheap request).
@@ -323,12 +332,16 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 - `DELETE /api/channels/{id}/links/{source}` - Remove a channel's `youtube` or `patreon` link. Its downloaded videos are kept, and its pending ones are dropped
 - `DELETE /api/channels/{id}` - Remove a channel
 
+### Duplicates
+- `GET /api/duplicates` - Pairs of videos that may be the same one
+- `POST /api/duplicates` - Answer one: `{"video_ids": ["a", "b"], "keep": "a"}` deletes b's files and treats both as one video; without `keep`, both stay
+
 ### Videos
 - `GET /api/videos` - List all videos
 - `POST /api/videos` - Add a YouTube video or Patreon post (re-adding one that's already tracked is a no-op that returns `"already_tracked": true`)
 - `DELETE /api/videos/{id}` - Remove a video
 
-- `PUT /api/channels/{id}` - Update channel settings, including `disable_notifications`
+- `PUT /api/channels/{id}` - Update channel settings, including `disable_notifications` and `prefer_patreon`
 - `PUT /api/videos/{id}` - Update video settings
 
 ### Configuration

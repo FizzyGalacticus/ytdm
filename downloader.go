@@ -78,6 +78,7 @@ type DownloadResult struct {
 	VideoTitle  string
 	ChannelIcon string // channel_thumbnail URL from info.json, if available
 	// Filled after a successful download, for notifications.
+	Duration      int    // seconds, 0 when unknown
 	ThumbnailURL  string // remote thumbnail URL from info.json
 	ThumbnailPath string // local thumbnail file written next to the video
 	ChannelURL    string
@@ -840,6 +841,7 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 		} else {
 			result.ChannelIcon = metadata.ChannelIcon
 			result.ThumbnailURL = metadata.Thumbnail
+			result.Duration = metadata.Duration
 			result.ChannelURL = metadata.ChannelURL
 			if withSponsorBlock {
 				// yt-dlp adds the SponsorBlock chapters to the file after writing the
@@ -1798,6 +1800,22 @@ func escapeXML(s string) string {
 
 // ffprobePath is the ffprobe binary used to read chapters back from downloaded files.
 var ffprobePath = "ffprobe"
+
+// probeDuration returns a media file's length in seconds, or 0 when it can't be read.
+func probeDuration(path string) int {
+	if path == "" {
+		return 0
+	}
+	out, err := exec.Command(ffprobePath, "-v", "quiet", "-show_entries", "format=duration", "-of", "csv=p=0", path).Output()
+	if err != nil {
+		return 0
+	}
+	seconds, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	if err != nil {
+		return 0
+	}
+	return int(seconds)
+}
 
 // readEmbeddedChapters returns the chapters stored in a media file, using ffprobe.
 func readEmbeddedChapters(path string) ([]VideoChapter, error) {

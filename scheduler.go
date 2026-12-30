@@ -233,6 +233,9 @@ func executeChannelVideoDownload(ctx context.Context, req DownloadRequest, store
 	if result != nil && result.ChannelIcon != "" {
 		_ = store.SetChannelThumbnailIfEmpty(req.ChannelID, result.ChannelIcon)
 	}
+	if result != nil {
+		_ = store.SetVideoDuration(req.VideoID, result.Duration)
+	}
 	_ = store.ClearChannelVideoError(req.ChannelID, req.VideoID)
 	logScopef("channel", req.ChannelID, req.ChannelName, "Downloaded video %s (%s)", req.VideoID, req.VideoTitle)
 
@@ -617,6 +620,7 @@ func checkAndQueueChannelLink(ctx context.Context, ch storage.Channel, link stor
 		}
 	}
 	logScopef("channel", ch.ID, ch.Name, "Eligibility result: %d to download, %d already tracked/skipped", len(videosToDownload), skippedCount)
+	videosToDownload, possibleDuplicates := matchDuplicates(ch, videosToDownload, store, downloader)
 
 	// Track all newly-discovered videos in FeedVideos so they are visible in the UI
 	// regardless of whether auto-download is enabled.
@@ -640,11 +644,20 @@ func checkAndQueueChannelLink(ctx context.Context, ch storage.Channel, link stor
 			IsShort:     video.IsShort,
 
 			ManualDownloadOnly: tooShortToAutoDownload(video),
+			Duration:           video.Duration,
 		}
 		if err := store.UpsertFeedVideo(ch.ID, fv); err != nil {
 			logScopef("channel", ch.ID, ch.Name, "Failed to track feed video %s: %v", video.ID, err)
 		}
 		linkPatreonPost(store, ch, video)
+	}
+
+	for _, pair := range possibleDuplicates {
+		if err := store.FlagDuplicate(pair[0], pair[1]); err != nil {
+			logScopef("channel", ch.ID, ch.Name, "Failed to flag possible duplicates %s and %s: %v", pair[0], pair[1], err)
+			continue
+		}
+		logScopef("channel", ch.ID, ch.Name, "%s and %s may be the same video; both are kept until you decide", pair[0], pair[1])
 	}
 
 	if linkWarning != "" {
@@ -721,12 +734,21 @@ func youTubeFeedVideos(ch storage.Channel, link storage.ChannelLink, since time.
 		return videos, "rss", nil
 	}
 	logScopef("channel", ch.ID, ch.Name, "RSS feed unavailable (%v), using channel listing", err)
+	primaryOf, err := store.ChannelSourceVideos(ch.ID, siteYouTube)
+	if err != nil {
+		return nil, "", err
+	}
 	videos, stats, err := downloader.GetChannelVideosFromListing(
 		channelListingURL(link),
 		since,
 		ch.DownloadShorts,
 		pendingFeedVideos(store, ch.ID),
-		func(videoID string) bool { return store.IsVideoDownloaded(ch.ID, videoID) },
+		func(videoID string) bool {
+			if primary, ok := primaryOf[videoID]; ok && leftToOtherLink(ch, videoID, primary) {
+				return true
+			}
+			return store.IsVideoDownloaded(ch.ID, videoID)
+		},
 	)
 	if err == nil {
 		logScopef("channel", ch.ID, ch.Name, "Channel listing: %d listed, %d extracted, %d unavailable", stats.Listed, stats.Extracted, stats.Unavailable)

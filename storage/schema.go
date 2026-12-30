@@ -25,6 +25,7 @@ const migrationLockKey = 7_392_115_204
 var migrationProbes = map[int]string{
 	2: `SELECT disable_notifications FROM channels LIMIT 0`,
 	3: `SELECT primary_source_id FROM videos LIMIT 0`,
+	4: `SELECT status FROM duplicate_reviews LIMIT 0`,
 }
 
 type migration struct {

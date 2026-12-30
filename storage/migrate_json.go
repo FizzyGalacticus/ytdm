@@ -115,6 +115,7 @@ type importVideoRow struct {
 	disablePruning     bool
 	isShort            bool
 	manualDownloadOnly bool
+	duration           int
 	url                string
 	lastError          string
 	lastErrorTime      time.Time
@@ -126,11 +127,11 @@ func insertVideoRow(tx *dbTx, row importVideoRow) (int64, error) {
 	var videoPK int64
 	if err := tx.QueryRow(`INSERT INTO videos (
 		title, publish_date, added_at, last_checked, disable_pruning, status, download_date,
-		is_short, manual_download_only, last_error, last_error_time, primary_source_id
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		is_short, manual_download_only, last_error, last_error_time, primary_source_id, duration
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 		row.title, timeToNull(row.publishDate), timeToNull(row.addedAt), timeToNull(row.lastChecked),
 		row.disablePruning, row.status, timeToNull(row.downloadDate), row.isShort,
-		row.manualDownloadOnly, row.lastError, timeToNull(row.lastErrorTime), sourceIDFor(row.sourceVideoID)).Scan(&videoPK); err != nil {
+		row.manualDownloadOnly, row.lastError, timeToNull(row.lastErrorTime), sourceIDFor(row.sourceVideoID), row.duration).Scan(&videoPK); err != nil {
 		return 0, err
 	}
 
@@ -150,11 +151,11 @@ func importChannel(tx *dbTx, ch Channel) error {
 	var channelPK int64
 	if err := tx.QueryRow(`INSERT INTO channels (
 		name, retention_days, disable_pruning, cutoff_date, video_quality,
-		video_format, download_shorts, skip_auto_download, thumbnail_url, disable_notifications
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		video_format, download_shorts, skip_auto_download, thumbnail_url, disable_notifications, prefer_patreon
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 		ch.Name, ch.RetentionDays, ch.DisablePruning,
 		timeToNull(ch.CutoffDate), ch.VideoQuality, ch.VideoFormat, ch.DownloadShorts,
-		ch.SkipAutoDownload, ch.ThumbnailURL, ch.DisableNotifications).Scan(&channelPK); err != nil {
+		ch.SkipAutoDownload, ch.ThumbnailURL, ch.DisableNotifications, ch.PreferPatreon).Scan(&channelPK); err != nil {
 		return err
 	}
 
@@ -175,7 +176,7 @@ func importChannel(tx *dbTx, ch Channel) error {
 	for _, fv := range ch.FeedVideos {
 		if _, err := insertChannelVideo(tx, channelPK, importVideoRow{
 			sourceVideoID: fv.ID, title: fv.Title, publishDate: fv.PublishedAt, status: "pending",
-			addedAt: fv.AddedAt, isShort: fv.IsShort, manualDownloadOnly: fv.ManualDownloadOnly, url: fv.URL,
+			addedAt: fv.AddedAt, isShort: fv.IsShort, manualDownloadOnly: fv.ManualDownloadOnly, url: fv.URL, duration: fv.Duration,
 		}); err != nil {
 			return fmt.Errorf("feed video %s: %w", fv.ID, err)
 		}

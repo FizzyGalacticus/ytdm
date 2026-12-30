@@ -41,7 +41,7 @@ func (s *Storage) GetChannel(id string) (Channel, bool) {
 func (s *Storage) queryChannels(whereClause string, args ...any) ([]Channel, error) {
 	query := `SELECT c.id, c.name, c.retention_days,
 		c.disable_pruning, c.cutoff_date, c.video_quality, c.video_format, c.download_shorts,
-		c.skip_auto_download, c.thumbnail_url, c.disable_notifications
+		c.skip_auto_download, c.thumbnail_url, c.disable_notifications, c.prefer_patreon
 		FROM channels c` + whereClause + `
 		ORDER BY c.id`
 	rows, err := s.db.Query(query, args...)
@@ -60,7 +60,7 @@ func (s *Storage) queryChannels(whereClause string, args ...any) ([]Channel, err
 		var cutoffDate sql.NullString
 		if err := rows.Scan(&r.pk, &r.ch.Name, &r.ch.RetentionDays,
 			&r.ch.DisablePruning, &cutoffDate, &r.ch.VideoQuality, &r.ch.VideoFormat, &r.ch.DownloadShorts,
-			&r.ch.SkipAutoDownload, &r.ch.ThumbnailURL, &r.ch.DisableNotifications); err != nil {
+			&r.ch.SkipAutoDownload, &r.ch.ThumbnailURL, &r.ch.DisableNotifications, &r.ch.PreferPatreon); err != nil {
 			return nil, err
 		}
 		r.ch.CutoffDate = nullToTime(cutoffDate)
@@ -147,7 +147,7 @@ func (s *Storage) fetchChannelVideoBuckets(channelPKs []int64) (map[int64]channe
 	placeholders, args := inClause(channelPKs)
 	query := fmt.Sprintf(`SELECT cv.channel_id, vs.source_video_id, v.title, v.publish_date,
 		v.added_at, v.status, v.download_date, v.disable_pruning, v.is_short,
-		v.manual_download_only, vs.url
+		v.manual_download_only, v.duration, vs.url
 		FROM channel_videos cv
 		JOIN videos v ON v.id = cv.video_id
 		JOIN video_sources vs ON vs.video_id = v.id AND vs.source_id = v.primary_source_id
@@ -165,8 +165,9 @@ func (s *Storage) fetchChannelVideoBuckets(channelPKs []int64) (map[int64]channe
 		var sourceVideoID, title, status string
 		var url, publishDate, addedAt, downloadDate sql.NullString
 		var disablePruning, isShort, manualDownloadOnly bool
+		var duration int
 		if err := rows.Scan(&channelPK, &sourceVideoID, &title, &publishDate, &addedAt, &status,
-			&downloadDate, &disablePruning, &isShort, &manualDownloadOnly, &url); err != nil {
+			&downloadDate, &disablePruning, &isShort, &manualDownloadOnly, &duration, &url); err != nil {
 			return nil, err
 		}
 		b := buckets[channelPK]
@@ -180,7 +181,7 @@ func (s *Storage) fetchChannelVideoBuckets(channelPKs []int64) (map[int64]channe
 			b.feed = append(b.feed, FeedVideo{
 				ID: sourceVideoID, Title: title, URL: videoURLOr(url, sourceVideoID),
 				PublishedAt: nullToTime(publishDate), AddedAt: nullToTime(addedAt),
-				IsShort: isShort, ManualDownloadOnly: manualDownloadOnly,
+				IsShort: isShort, ManualDownloadOnly: manualDownloadOnly, Duration: duration,
 			})
 		case "pruned":
 			b.pruned = append(b.pruned, PrunedVideo{ID: sourceVideoID, PublishDate: nullToTime(publishDate)})
