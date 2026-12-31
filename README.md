@@ -46,7 +46,9 @@ Access the web UI at `http://localhost:8080`
 
 ### Local
 
-**Requirements:** Go 1.21+, Python 3, yt-dlp, ffmpeg (optional)
+**Requirements:** Go 1.21+, Python 3, yt-dlp, Deno or Node.js, ffmpeg (optional)
+
+yt-dlp needs a JavaScript runtime for YouTube. It uses Deno when that's installed; otherwise ytdm tells it to use Node.js. The Docker image includes Deno.
 
 ```bash
 # Quick start script

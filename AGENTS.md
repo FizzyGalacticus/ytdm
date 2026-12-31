@@ -38,6 +38,7 @@ Primary runtime artifacts:
 - `scheduler.go`: periodic jobs
 - `downloader.go`: `yt-dlp` interaction and download flow
 - `cookies.go`: per-site cookies (YouTube, Patreon) and the temporary jar each yt-dlp run gets
+- `js_runtime.go`: lets yt-dlp use Node when Deno is missing (only if that yt-dlp has `--js-runtimes`)
 - `updater.go`: `yt-dlp` auto-update logic
 - `startup_cleanup.go`: startup reconciliation/cleanup
 - `extension_bundle.go`: serves the embedded browser extension (`extension/`) for install from the web UI

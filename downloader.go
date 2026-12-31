@@ -132,12 +132,12 @@ func (d *Downloader) buildBaseOptions() []string {
 
 // buildYtDlpCommandNoCookies creates a yt-dlp command without any cookie arguments.
 func (d *Downloader) buildYtDlpCommandNoCookies(args ...string) *exec.Cmd {
-	cmdArgs := append(d.buildBaseOptions(), args...)
-
 	d.config.RLock()
 	path := d.config.YtDlp.Path
 	d.config.RUnlock()
 
+	cmdArgs := append(d.buildBaseOptions(), jsRuntimeArgs(path)...)
+	cmdArgs = append(cmdArgs, args...)
 	return exec.Command(path, cmdArgs...)
 }
 
