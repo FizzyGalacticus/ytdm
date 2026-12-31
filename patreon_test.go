@@ -298,3 +298,78 @@ func TestAddPatreonPostAsVideo(t *testing.T) {
 		t.Errorf("video = %+v", v)
 	}
 }
+
+// Adding Patreon to a channel replaces the YouTube videos it already has with uncensored
+// copies, however old, without fetching the rest of Patreon's old posts.
+func TestNewPatreonLinkReplacesCensoredVideos(t *testing.T) {
+	now := time.Now()
+	days := func(n int) time.Time { return now.AddDate(0, 0, -n) }
+	titled := func(post, title string, at time.Time, seconds int) string {
+		return fmt.Sprintf(`{"id":%q,"extractor_key":"Patreon","title":%q,"timestamp":%d,"channel_id":"77","uploader":"Creator","ext":"mp4","duration":%d}`, post, title, at.Unix(), seconds)
+	}
+	api, calls := newPatreonTestAPI(t, []string{"109", "108", "107", "106", "105"}, map[string]string{
+		"109": titled("109", "Something new", days(1), 600),
+		"108": titled("108", "Old and only on Patreon (Uncensored)", days(100), 600),
+		"107": titled("107", "My example video (uncensored)", days(200), 660), // a longer cut
+		"106": titled("106", "Another old one", days(201), 600),               // the same as YouTube's
+		"105": titled("105", "Far too old (uncensored)", days(400), 600),
+	})
+	ch := storage.Channel{Name: "Creator", RetentionDays: 30, DisablePruning: true, Links: []storage.ChannelLink{
+		{Source: siteYouTube, ID: "UCboth", URL: "https://www.youtube.com/channel/UCboth"},
+		{Source: sitePatreon, ID: "patreon-77", URL: "https://www.patreon.com/c"},
+	}}
+	if err := api.storage.AddChannel(ch); err != nil {
+		t.Fatal(err)
+	}
+	for id, title := range map[string]string{"ytvideo0001": "My example video", "ytvideo0002": "Another old one"} {
+		if err := api.storage.MarkVideoAsDownloaded("UCboth", id, title, days(199)); err != nil {
+			t.Fatal(err)
+		}
+		if err := api.storage.SetVideoDuration(id, 600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func() string {
+		stored, _ := api.storage.GetChannel("UCboth")
+		link, _ := stored.Link(sitePatreon)
+		queue := make(chan DownloadRequest, 10)
+		if !checkAndQueueChannelLink(context.Background(), stored, link, api.storage, NewDownloader(api.config), queue) {
+			t.Fatal("the check failed")
+		}
+		close(queue)
+		var reqs []DownloadRequest
+		for req := range queue {
+			reqs = append(reqs, req)
+		}
+		return requestIDs(reqs)
+	}
+	if got, want := check(), "patreon-109 patreon-107"; got != want {
+		t.Fatalf("queued %q, want %q", got, want)
+	}
+	if got := lookups(t, calls); got != 5 {
+		t.Errorf("%d posts were looked up, want 5", got)
+	}
+	open, err := api.storage.OpenDuplicates()
+	if err != nil || len(open) != 1 {
+		t.Fatalf("open = %+v, %v", open, err)
+	}
+
+	// Not downloaded yet: later scans and cleanups don't lose it.
+	if _, err := api.storage.PurgeExpiredVideos(now, 30); err != nil {
+		t.Fatal(err)
+	}
+	if got := check(); got != "patreon-109 patreon-107" {
+		t.Fatalf("second check queued %q", got)
+	}
+	if got := lookups(t, calls); got != 5 {
+		t.Errorf("the second check raised lookups to %d", got)
+	}
+
+	// Nothing to replace anymore, so it's cleaned up like any old pending video.
+	if err := api.storage.DismissDuplicate("patreon-107", "ytvideo0001"); err != nil {
+		t.Fatal(err)
+	}
+	if got := check(); got != "patreon-109" {
+		t.Fatalf("after keeping only YouTube's, queued %q", got)
+	}
+}

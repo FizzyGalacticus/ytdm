@@ -93,15 +93,6 @@ func (s *Storage) SetPrimarySource(videoID string) error {
 	return err
 }
 
-// SetChannelPreferPatreon sets whether the Patreon copy is used when a video is on both
-// Patreon and YouTube and neither copy is downloaded yet.
-func (s *Storage) SetChannelPreferPatreon(id string, prefer bool) error {
-	_, err := s.db.Exec(`UPDATE channels SET prefer_patreon = ?
-		WHERE id = (SELECT channel_id FROM channel_sources WHERE source_id = ? AND source_channel_id = ?)`,
-		prefer, sourceIDFor(id), id)
-	return err
-}
-
 // DuplicateReview is a pair of a channel's videos that may be the same one.
 type DuplicateReview struct {
 	ChannelID   string          `json:"channel_id"`

@@ -19,7 +19,7 @@ import (
 // A YouTube video embedded in a Patreon post has the same ID on both, which is exact.
 // Separate uploads can only be compared by title, length, and date. Only a pair that agrees
 // on all three is treated as one video automatically: the second copy isn't downloaded, or
-// when both are on disk, the better one is kept (settleDuplicates). Anything less certain is
+// when both are on disk, Patreon's is kept (settleDuplicates). Anything less certain is
 // downloaded and listed for the user to decide.
 
 type duplicateVerdict int
@@ -41,7 +41,7 @@ const (
 // titleNoise are words that say how a copy was published rather than what it is.
 var titleNoise = map[string]bool{
 	"early": true, "access": true, "ad": true, "ads": true, "free": true, "adfree": true, "patreon": true,
-	"patron": true, "patrons": true, "exclusive": true, "extended": true, "uncut": true, "uncensored": true,
+	"patron": true, "patrons": true, "exclusive": true, "extended": true, "uncut": true, "uncensored": true, "censored": true,
 	"full": true, "version": true, "video": true, "the": true, "a": true, "an": true, "of": true, "and": true,
 	"to": true, "in": true, "on": true, "for": true, "with": true,
 }
@@ -57,11 +57,21 @@ type titleMatch struct {
 	words        int     // words in the shorter title
 	sameNumbers  bool
 	otherNumbers bool // both have numbers, and they contradict each other
+	uncensored   bool // only one of them says it's uncensored
+	onPatreon    bool // and that one is Patreon's; set by compareVideos
+}
+
+// sameTitle reports whether the titles say the same, in enough words to mean something.
+func (m titleMatch) sameTitle() bool { return m.score == 1 && m.words >= 2 && m.sameNumbers }
+
+// isUncensored reports whether a title or file name says so, anywhere and however it's written.
+func isUncensored(title string) bool {
+	return strings.Contains(squashTitle(title), "uncensored")
 }
 
 func titleWords(title string) (words, numbers map[string]bool) {
 	words, numbers = map[string]bool{}, map[string]bool{}
-	clean := strings.NewReplacer("'", "", "’", "").Replace(strings.ToLower(title))
+	clean := strings.NewReplacer("'", "", "’", "", "un-censored", "uncensored").Replace(strings.ToLower(title))
 	for _, w := range strings.FieldsFunc(clean, func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
 		if n, ok := titleNumbers[w]; ok {
 			w = n
@@ -95,10 +105,21 @@ func compareTitles(a, b string) titleMatch {
 		words:        min(len(wordsA), len(wordsB)),
 		sameNumbers:  common == len(numbersA) && common == len(numbersB),
 		otherNumbers: common < len(numbersA) && common < len(numbersB),
+		uncensored:   isUncensored(a) != isUncensored(b),
 	}
 	if m.words > 0 {
 		m.score = 2 * float64(shared(wordsA, wordsB)) / float64(len(wordsA)+len(wordsB))
 	}
+	return m
+}
+
+// compareVideos compares the titles of two copies.
+func compareVideos(a, b storage.ChannelVideo) titleMatch {
+	m := compareTitles(a.Title, b.Title)
+	if isUncensored(b.Title) {
+		a = b
+	}
+	m.onPatreon = m.uncensored && a.Source == sitePatreon
 	return m
 }
 
@@ -116,8 +137,13 @@ func judgeDuplicate(m titleMatch, gap time.Duration, lengthA, lengthB int) dupli
 	lengthsKnown := lengthA > 0 && lengthB > 0
 	longer, diff := max(lengthA, lengthB), max(lengthA, lengthB)-min(lengthA, lengthB)
 	switch {
-	case lengthsKnown && diff <= sameLengthSeconds && m.score == 1 && m.words >= 2 && m.sameNumbers && gap <= sameVideoMaxGap:
+	case lengthsKnown && diff <= sameLengthSeconds && m.sameTitle() && gap <= sameVideoMaxGap:
 		return sameVideo
+	// Censoring can cut scenes, so the lengths may well differ.
+	case lengthsKnown && diff <= longer/4 && m.onPatreon && m.sameTitle() && gap <= sameVideoMaxGap:
+		return sameVideo
+	case m.uncensored && m.sameTitle() && diff <= longer/2:
+		return maybeDuplicate
 	case lengthsKnown && diff > max(10, longer/10):
 		return notDuplicate // a different cut, such as an extended one; both are wanted
 	case m.score >= 0.9, m.score >= 0.6 && gap <= 14*24*time.Hour:
@@ -149,7 +175,7 @@ func findDuplicate(video storage.ChannelVideo, others []storage.ChannelVideo, le
 		if other.OnSource(video.Source) {
 			continue
 		}
-		match, gap := compareTitles(video.Title, other.Title), publishGap(video.PublishDate, other.PublishDate)
+		match, gap := compareVideos(video, other), publishGap(video.PublishDate, other.PublishDate)
 		if worthComparing(match, gap) {
 			candidates = append(candidates, candidate{other, match, gap})
 		}
@@ -225,6 +251,40 @@ func leftToOtherLink(ch storage.Channel, videoID, primaryID string) bool {
 	return ok && link.LastError == ""
 }
 
+// replaceableSince returns how far back a Patreon link's first scan has to look to find
+// uncensored copies of the YouTube videos the channel already has. It's zero without any.
+func replaceableSince(videos []storage.ChannelVideo) (since time.Time) {
+	for _, v := range videos {
+		if v.Status == "downloaded" && v.Source == siteYouTube && !v.PublishDate.IsZero() && (since.IsZero() || v.PublishDate.Before(since)) {
+			since = v.PublishDate
+		}
+	}
+	if since.IsZero() {
+		return since
+	}
+	return since.Add(-sameVideoMaxGap) // Patreon often gets a video first
+}
+
+// replacesDownloaded reports whether a Patreon video is an uncensored copy of a YouTube
+// video in existing that's downloaded.
+func replacesDownloaded(ch storage.Channel, video VideoInfo, existing []storage.ChannelVideo, store *storage.Storage, downloader *Downloader) bool {
+	if storage.SourceForID(video.ID) != sitePatreon || !isUncensored(video.Title) || tooShortToAutoDownload(video) {
+		return false
+	}
+	other, verdict := findDuplicate(channelVideo(video), existing, func(v storage.ChannelVideo) int {
+		return downloader.videoLength(store, ch.Name, v)
+	})
+	return verdict != notDuplicate && other.Status == "downloaded" && !isUncensored(other.Title)
+}
+
+// channelVideo is a newly found video in the form it's compared in.
+func channelVideo(video VideoInfo) storage.ChannelVideo {
+	return storage.ChannelVideo{
+		ID: video.ID, IDs: []string{video.ID}, Title: video.Title, Source: storage.SourceForID(video.ID),
+		Status: "pending", PublishDate: video.PublishTime, Duration: video.Duration,
+	}
+}
+
 // matchDuplicates compares newly found videos with the ones the channel has from its other
 // sources. It returns the videos still to be downloaded, and the pairs to ask the user
 // about once those are stored.
@@ -250,20 +310,18 @@ func matchDuplicates(ch storage.Channel, videos []VideoInfo, store *storage.Stor
 			}
 			continue
 		}
-		candidate := storage.ChannelVideo{
-			ID: video.ID, IDs: []string{video.ID}, Title: video.Title, Source: storage.SourceForID(video.ID),
-			Status: "pending", PublishDate: video.PublishTime, Duration: video.Duration,
-		}
+		candidate := channelVideo(video)
 		other, verdict := findDuplicate(candidate, existing, func(v storage.ChannelVideo) int {
 			return downloader.videoLength(store, ch.Name, v)
 		})
-		preferNew := ch.PreferPatreon && candidate.Source == sitePatreon
+		// Patreon's copy is always preferred, except one that wouldn't be downloaded by itself.
+		preferNew := candidate.Source == sitePatreon && !tooShortToAutoDownload(video)
 		switch {
 		case verdict == notDuplicate:
 			keep = append(keep, video)
-		case verdict == maybeDuplicate, preferNew && other.Status == "downloaded":
-			// With Patreon preferred, its copy is fetched even though YouTube's is there, but
-			// replacing a file is the user's call.
+		case verdict == maybeDuplicate, preferNew && (other.Status == "downloaded" || downloads.Has(other.ID)):
+			// Patreon's copy is fetched even though YouTube's is there or on its way.
+			// settleDuplicates replaces that one once both are on disk.
 			keep = append(keep, video)
 			review = append(review, [2]string{video.ID, other.ID})
 		default:
@@ -279,7 +337,7 @@ func matchDuplicates(ch storage.Channel, videos []VideoInfo, store *storage.Stor
 					existing[i].IDs = append(existing[i].IDs, video.ID)
 				}
 			}
-			if preferNew && other.Status == "pending" && !downloads.Has(other.ID) {
+			if preferNew && other.Status == "pending" {
 				if err := store.SetPrimarySource(video.ID); err != nil {
 					logScopef("channel", ch.ID, ch.Name, "Failed to switch to the Patreon copy of %s: %v", video.ID, err)
 				}

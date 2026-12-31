@@ -465,7 +465,7 @@ func TestImportKeepsTheBetterCopy(t *testing.T) {
 	}
 }
 
-func TestSettleDuplicatesKeepsTheBetterCopy(t *testing.T) {
+func TestSettleDuplicatesKeepsPatreonsCopy(t *testing.T) {
 	for name, tc := range map[string]struct {
 		title string
 		kept  string
@@ -480,8 +480,8 @@ func TestSettleDuplicatesKeepsTheBetterCopy(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			it.addQuality("S2026E0504102030 A-ytvideo0009.mp4", 700, 1280, 720, 2000, "h264")
-			it.addQuality("S2026E0504102030 B-patreon-1001.mp4", 700, 1920, 1080, 2000, "h264")
+			it.addQuality("S2026E0504102030 A-ytvideo0009.mp4", 700, 1920, 1080, 4000, "h264")
+			it.addQuality("S2026E0504102030 B-patreon-1001.mp4", 700, 1280, 720, 2000, "h264")
 			if err := it.api.storage.FlagDuplicate("ytvideo0009", "patreon-1001"); err != nil {
 				t.Fatal(err)
 			}
@@ -551,5 +551,73 @@ func TestAddingALinkRechecksUndecidedFiles(t *testing.T) {
 	}
 	if _, ok := it.downloaded()["patreon-1001"]; !ok {
 		t.Errorf("downloaded = %+v", it.downloaded())
+	}
+}
+
+// setUncensored makes the channel's Patreon post an uncensored copy of ytvideo0001.
+func (it *importTest) setUncensored(downloadedID, title string) {
+	it.Helper()
+	it.write(filepath.Join(it.bin, "list-pt"), `{"id":"77","entries":[{"url":"https://www.patreon.com/both/posts/building-garden-1001"}]}`, 0644)
+	it.write(filepath.Join(it.bin, "info-1001"), fmt.Sprintf(`{"id":"1001","title":"Building a Garden Shed (Uncensored)","timestamp":%d,"channel_id":"77","extractor_key":"Patreon","ext":"mp4","duration":600.5}`, importPublished.Unix()), 0644)
+	if err := it.api.storage.MarkVideoAsDownloaded("UCboth", downloadedID, title, importPublished); err != nil {
+		it.Fatal(err)
+	}
+}
+
+// An uncensored file replaces YouTube's copy even at a lower quality.
+func TestImportUncensoredFile(t *testing.T) {
+	it := newImportTest(t)
+	it.setUncensored("ytvideo0001", "Building a Garden Shed")
+	it.addQuality(shedStem+".mp4", 600, 1920, 1080, 9000, "h264")
+	it.addQuality("Building a Garden Shed UNCENSORED.mp4", 600, 1280, 720, 2000, "h264")
+	if left := it.scan(); len(left) != 0 {
+		t.Errorf("left = %+v", left)
+	}
+	it.im.settleDuplicates()
+	if _, ok := it.downloaded()["patreon-1001"]; !ok || len(it.downloaded()) != 1 {
+		t.Errorf("downloaded = %+v, files = %v", it.downloaded(), it.files())
+	}
+	for _, name := range it.files() {
+		if strings.Contains(name, "ytvideo0001") {
+			t.Errorf("YouTube's copy is still there: %s", name)
+		}
+	}
+}
+
+// A longer uncensored download replaces YouTube's copy.
+func TestSettleDuplicatesWithALongerUncensoredCopy(t *testing.T) {
+	it := newImportTest(t)
+	it.setUncensored("ytvideo0001", "Building a Garden Shed")
+	if err := it.api.storage.MarkVideoAsDownloaded("UCboth", "patreon-1001", "Building a Garden Shed (Uncensored)", importPublished); err != nil {
+		t.Fatal(err)
+	}
+	if err := it.api.storage.FlagDuplicate("ytvideo0001", "patreon-1001"); err != nil {
+		t.Fatal(err)
+	}
+	it.addQuality(shedStem+".mp4", 600, 1920, 1080, 4000, "h264")
+	it.addQuality("S2026E0504102030 B-patreon-1001.mp4", 700, 1280, 720, 2000, "h264")
+	it.im.settleDuplicates()
+	it.wantFiles("S2026E0504102030 B-patreon-1001.mp4")
+	if _, ok := it.downloaded()["patreon-1001"]; !ok || len(it.downloaded()) != 1 {
+		t.Errorf("downloaded = %+v", it.downloaded())
+	}
+}
+
+// Neither copy is deleted when a file names a video but only one of them is uncensored.
+func TestImportAsksWhenOnlyOneCopyIsUncensored(t *testing.T) {
+	for file, title := range map[string]string{
+		"Building a Garden Shed (Uncensored) [ytvideo0001].mp4": "Building a Garden Shed",
+		"Building a Garden Shed [ytvideo0001].mp4":              "Building a Garden Shed (Uncensored)",
+	} {
+		it := newImportTest(t)
+		if err := it.api.storage.MarkVideoAsDownloaded("UCboth", "ytvideo0001", title, importPublished); err != nil {
+			t.Fatal(err)
+		}
+		it.addQuality(shedStem+".mp4", 600, 1280, 720, 2000, "h264")
+		it.addQuality(file, 600, 1920, 1080, 4000, "h264")
+		if left := it.scan(); len(left) != 1 || left[0].DuplicateOf == nil {
+			t.Errorf("%s: left = %+v", file, left)
+		}
+		it.wantFiles(shedStem+".mp4", file)
 	}
 }

@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-`ytdm` is a Go 1.21+ service that monitors YouTube channels and specific video URLs, downloads media with `yt-dlp`, and manages retention/pruning. It includes:
+`ytdm` is a Go 1.21+ service that monitors YouTube channels, Patreon creators, and specific video URLs, downloads media with `yt-dlp`, and manages retention/pruning. It includes:
 
 - REST API (`/api/*`)
 - Web UI served from `static/`
@@ -121,19 +121,20 @@ Primary runtime artifacts:
 - `videos.primary_source_id` is the source whose copy is downloaded and whose ID names the files
 
 11. Duplicate matching (`duplicates.go`):
-- When both copies are downloaded and `judgeDuplicate` is certain, `settleDuplicates` keeps the better one (`compareQuality` in `quality.go`) and deletes the other. Never delete on anything less certain; those wait for `POST /api/duplicates`
+- When both copies are downloaded and `judgeDuplicate` is certain, `settleDuplicates` keeps Patreon's and deletes YouTube's. Patreon is always preferred when it's available; there's no setting for it (the `channels.prefer_patreon` column is a leftover and unused). Never delete on anything less certain; those wait for `POST /api/duplicates`
 - Only equal title words and numbers, near-equal lengths, and close dates link two uploads automatically (`sameVideo`). Anything less certain is downloaded and put in `duplicate_reviews`
+- A Patreon link's first scan reaches back to the oldest downloaded YouTube video, but only takes uncensored copies of downloaded ones from outside the discovery window (`replacesDownloaded`). A pending video with an open review against a downloaded one is exempt from the pending cleanups (`notReplacing`) and re-queued from storage
 - Matching runs for each newly found video on either link, so it works whichever copy appears first. Dismissed pairs stay recorded so they aren't raised again
 
 12. Importing files (`import.go`):
 - Only an exact ID, or an equal title with a matching length, imports a file by itself. Anything else goes to `import_files` for the user
-- A second copy of a downloaded video is settled by quality (`keepBetterCopy`), but only when both files are readable and equally long; otherwise the user is asked. No other file is deleted without an answer to `POST /api/imports`. Import failures put every file back
+- A second copy of a downloaded video is settled by quality (`keepBetterCopy`), but only when both files are readable, equally long, and both or neither marked uncensored; otherwise the user is asked. No other file is deleted without an answer to `POST /api/imports`. Import failures put every file back
 - Imported videos follow the channel's retention from the import date (a deliberate choice)
 - Files the user already had (`.nfo`, images, subtitles) are renamed, never overwritten
 
 ## API Surface (high level)
 
-- Channels: `GET/POST/DELETE /api/channels`, `POST /api/channels/{id}/links`, `DELETE /api/channels/{id}/links/{source}`, `POST /api/channels/{id}/merge`
+- Channels: `GET/POST/DELETE /api/channels`, `POST /api/channels/{id}/links`, `DELETE /api/channels/{id}/links/{source}`, `POST /api/channels/{id}/merge`, `PUT/DELETE /api/channels/{id}/videos/{videoId}`
 - Videos: `GET/POST/DELETE /api/videos`
 - Duplicates: `GET/POST /api/duplicates`
 - Imports: `GET/POST /api/imports`, `POST /api/imports/scan`

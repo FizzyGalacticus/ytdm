@@ -30,7 +30,7 @@ func TestMergeDatabaseCarriesDuplicateReviews(t *testing.T) {
 			must(t, s.AddChannel(Channel{ID: "UCother", Name: "Other", URL: "https://www.youtube.com/channel/UCother"}))
 			must(t, s.MarkVideoAsDownloaded("UCother", "ytvideo0009", "x", time.Now()))
 		}
-		must(t, s.AddChannel(Channel{Name: "Both", PreferPatreon: true, Links: bothLinks()}))
+		must(t, s.AddChannel(Channel{Name: "Both", Links: bothLinks()}))
 		must(t, s.MarkVideoAsDownloaded(ytChannel, "ytvideo0001", "a", time.Now()))
 		must(t, s.MarkVideoAsDownloaded(ytChannel, "patreon-2", "a", time.Now()))
 	}
@@ -41,9 +41,6 @@ func TestMergeDatabaseCarriesDuplicateReviews(t *testing.T) {
 	must(t, err)
 	if len(open) != 1 || open[0].ChannelID != ytChannel || open[0].Videos[0].ID != "ytvideo0001" || open[0].Videos[1].ID != "patreon-2" {
 		t.Fatalf("open = %+v", open)
-	}
-	if !channelByID(t, dst, ytChannel).PreferPatreon {
-		t.Fatal("prefer_patreon was lost")
 	}
 
 	// An answer on one side isn't reopened by the other.

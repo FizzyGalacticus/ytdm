@@ -238,6 +238,8 @@ func (api *APIServer) handleChannelByID(w http.ResponseWriter, r *http.Request) 
 		switch r.Method {
 		case http.MethodPut:
 			api.updateChannelDownloadedVideo(w, r, id, videoID)
+		case http.MethodDelete:
+			api.deleteChannelDownloadedVideo(w, id, videoID)
 		default:
 			api.sendError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		}
@@ -352,7 +354,6 @@ func (api *APIServer) updateChannel(w http.ResponseWriter, r *http.Request, id s
 		// Pointer so clients that predate the field don't silently re-enable
 		// notifications for a channel that opted out.
 		DisableNotifications *bool `json:"disable_notifications"`
-		PreferPatreon        *bool `json:"prefer_patreon"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&updateData); err != nil {
@@ -371,15 +372,40 @@ func (api *APIServer) updateChannel(w http.ResponseWriter, r *http.Request, id s
 		}
 	}
 
-	if updateData.PreferPatreon != nil {
-		if err := api.storage.SetChannelPreferPatreon(id, *updateData.PreferPatreon); err != nil {
-			api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to update channel: %v", err))
-			return
-		}
-	}
-
 	logScopef("channel", id, id, "Channel updated via API: %s", id)
 	api.sendSuccess(w, map[string]string{"id": id})
+}
+
+// deleteChannelDownloadedVideo deletes one of a channel's downloaded videos from disk. Like
+// a pruned one, it isn't downloaded again. Asking for it works even if pruning is off.
+func (api *APIServer) deleteChannelDownloadedVideo(w http.ResponseWriter, channelID, videoID string) {
+	// Importing and settling duplicates work on the same files.
+	importShared.files.Lock()
+	defer importShared.files.Unlock()
+
+	ch, ok := api.storage.GetChannel(channelID)
+	if !ok {
+		api.sendError(w, http.StatusNotFound, "Channel not found")
+		return
+	}
+	if !slices.ContainsFunc(ch.DownloadedVideos, func(v storage.DownloadedVideo) bool { return v.ID == videoID }) {
+		api.sendError(w, http.StatusNotFound, "Downloaded video not found")
+		return
+	}
+	if downloads.Has(videoID) {
+		api.sendError(w, http.StatusConflict, "This video is downloading. Try again when it's done")
+		return
+	}
+	if err := NewDownloader(api.config).RemoveVideoResources(storage.Video{ID: videoID}); err != nil {
+		api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to delete the video's files: %v", err))
+		return
+	}
+	if err := api.storage.RemoveDownloadedVideo(channelID, videoID); err != nil {
+		api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to delete video: %v", err))
+		return
+	}
+	logScopef("channel", ch.ID, ch.Name, "Downloaded video deleted via API: %s", videoID)
+	api.sendSuccess(w, map[string]string{"video_id": videoID, "message": "Video deleted"})
 }
 
 // handleManualFeedVideoDownload triggers a manual download for a specific feed video.
