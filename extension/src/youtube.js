@@ -11,6 +11,9 @@ const BUTTON_ID = 'ytdm-add-video';
 const OWNER_SELECTOR = 'ytd-watch-metadata #owner';
 // Links that wrap a thumbnail image; title links have no <img> and are skipped.
 const THUMBNAIL_SELECTOR = 'a[href*="/watch?v="]:not([data-ytdm-thumb]), a[href*="/shorts/"]:not([data-ytdm-thumb])';
+const THUMBNAIL_BUTTON_SELECTOR = '.ytdm-thumb-add';
+// The player YouTube moves over a thumbnail while the mouse is on it.
+const PREVIEW_SELECTOR = 'ytd-video-preview';
 // Feeds re-render constantly (and the watch page on every playback tick), so thumbnail
 // scans are batched rather than run per mutation.
 const THUMBNAIL_SCAN_DELAY_MS = 300;
@@ -26,6 +29,10 @@ let pageButton = null;
 let pageVideoId = null;
 let renderQueued = false;
 let scanQueued = false;
+// What the "+" of each video shows, by video ID; videos not in here haven't been added.
+const thumbnailStates = new Map();
+const IDLE_THUMBNAIL = { state: 'idle', label: 'idle', title: 'Add to ytdm' };
+let pressedThumbnailButton = false;
 let toast = null;
 let toastTimer = null;
 
@@ -50,8 +57,8 @@ const requestAdd = async (videoId) => {
     }
 };
 
-// isCurrent reports whether the button still shows the same video once the add returns;
-// the user may have navigated, or YouTube recycled the thumbnail, in the meantime.
+// isCurrent reports whether the button is still for the same video once the add returns;
+// the user may have navigated in the meantime.
 const addFromButton = async (button, labels, videoId, isCurrent) => {
     setButtonState(button, 'busy', labels.busy, 'Adding to ytdm…');
     const result = await requestAdd(videoId);
@@ -100,32 +107,94 @@ const renderPageButton = () => {
     }
 };
 
+// Brings a thumbnail's button in line with the video it's showing now: YouTube recycles
+// thumbnails for other videos, and its hover preview is a second thumbnail of the same one.
+// Only touches the page when something changed, since every change triggers another scan.
+const paintThumbnailButton = (button) => {
+    const videoId = videoIdFromUrl(button.parentElement.href) ?? '';
+    const shown = thumbnailStates.get(videoId) ?? IDLE_THUMBNAIL;
+    if (button.dataset.videoId === videoId && button.title === shown.title && button.dataset.state === shown.state) {
+        return;
+    }
+
+    button.dataset.videoId = videoId;
+    button.dataset.state = shown.state;
+    button.textContent = LABELS.thumb[shown.label];
+    button.title = shown.title;
+};
+
+const setThumbnailState = (videoId, state, label, title) => {
+    thumbnailStates.set(videoId, { state, label, title });
+    document.querySelectorAll(THUMBNAIL_BUTTON_SELECTOR).forEach(paintThumbnailButton);
+};
+
+const addFromThumbnail = async (button) => {
+    const videoId = videoIdFromUrl(button.parentElement?.href ?? '');
+    if (!videoId || thumbnailStates.get(videoId)?.state === 'busy') {
+        return;
+    }
+
+    setThumbnailState(videoId, 'busy', 'busy', 'Adding to ytdm…');
+    const result = await requestAdd(videoId);
+    if (!result.ok) {
+        setThumbnailState(videoId, 'error', 'error', result.message);
+        return;
+    }
+
+    setThumbnailState(videoId, 'done', result.alreadyTracked ? 'already' : 'added', result.alreadyTracked ? 'Already in ytdm' : result.message);
+};
+
 const addThumbnailButton = (link) => {
     const button = document.createElement('button');
     button.type = 'button';
     button.className = 'ytdm-thumb-add';
-    setIdle(button, LABELS.thumb);
-    button.addEventListener('click', (event) => {
-        // The button sits inside the thumbnail link; don't let the click open the video.
-        event.preventDefault();
-        event.stopPropagation();
-        const videoId = videoIdFromUrl(link.href);
-        if (!videoId) {
-            return;
-        }
-
-        button.dataset.videoId = videoId;
-        addFromButton(button, LABELS.thumb, videoId, () => videoIdFromUrl(link.href) === videoId);
-    });
-    // A recycled thumbnail shows a different video; drop the old video's result.
-    link.addEventListener('mouseenter', () => {
-        if (button.dataset.videoId && button.dataset.videoId !== videoIdFromUrl(link.href)) {
-            delete button.dataset.videoId;
-            setIdle(button, LABELS.thumb);
-        }
-    });
     link.dataset.ytdmThumb = '';
     link.append(button);
+    paintThumbnailButton(button);
+    link.addEventListener('mouseenter', () => paintThumbnailButton(button));
+};
+
+// Finds the "+" a mouse event is meant for. YouTube lays its hover preview over the
+// thumbnail, covering the "+" until the preview has one of its own, so the "+" that was
+// under the pointer still counts then.
+const thumbnailButtonAt = (event) => {
+    const target = event.target?.closest?.(THUMBNAIL_BUTTON_SELECTOR);
+    if (target) {
+        return target;
+    }
+
+    const preview = event.target?.closest?.(PREVIEW_SELECTOR);
+    if (!preview || preview.querySelector(THUMBNAIL_BUTTON_SELECTOR)) {
+        return null;
+    }
+
+    return document.elementsFromPoint(event.clientX, event.clientY).find((element) => element.matches(THUMBNAIL_BUTTON_SELECTOR)) ?? null;
+};
+
+// Handled on the window, before anything of YouTube's sees the event: the "+" sits inside
+// links and players that react to every part of a click by opening the video.
+const handlePress = (event) => {
+    if (event.type === 'pointerdown') {
+        pressedThumbnailButton = false;
+    }
+    const button = showButtons ? thumbnailButtonAt(event) : null;
+    if (event.type === 'pointerdown') {
+        pressedThumbnailButton = Boolean(button);
+    }
+    // The preview can appear or vanish between pressing and releasing the mouse button.
+    // Keyboard clicks (detail 0) don't start with a press.
+    const fromKeyboard = event.type === 'click' && event.detail === 0;
+    if (!button && (!pressedThumbnailButton || fromKeyboard)) {
+        return;
+    }
+
+    event.stopImmediatePropagation();
+    if (['mousedown', 'click', 'auxclick'].includes(event.type)) {
+        event.preventDefault();
+    }
+    if (event.type === 'click' && button) {
+        addFromThumbnail(button);
+    }
 };
 
 const scanThumbnails = () => {
@@ -139,10 +208,11 @@ const scanThumbnails = () => {
             addThumbnailButton(link);
         }
     }
+    document.querySelectorAll(THUMBNAIL_BUTTON_SELECTOR).forEach(paintThumbnailButton);
 };
 
 const removeThumbnailButtons = () => {
-    for (const button of document.querySelectorAll('.ytdm-thumb-add')) {
+    for (const button of document.querySelectorAll(THUMBNAIL_BUTTON_SELECTOR)) {
         delete button.parentElement.dataset.ytdmThumb;
         button.remove();
     }
@@ -197,6 +267,9 @@ ext.runtime.onMessage.addListener((message) => {
     }
 });
 document.addEventListener('yt-navigate-finish', queueRender);
+for (const type of ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'auxclick', 'dblclick']) {
+    window.addEventListener(type, handlePress, true);
+}
 new MutationObserver(queueRender).observe(document.body, { childList: true, subtree: true });
 
 loadSettings();

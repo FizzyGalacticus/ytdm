@@ -41,6 +41,30 @@ const addThumbnail = (page, href, { noImage = false } = {}) => {
 
 const thumbButton = (link) => link.children.find((child) => child.className === 'ytdm-thumb-add');
 
+// A mouse click as the page sees it, one event at a time. between runs after the press.
+const mouseClick = (page, target, { between, releaseOn = target } = {}) => {
+    const events = [];
+    const fire = (type, on, detail) => {
+        const event = {
+            type, target: on, detail, clientX: 5, clientY: 5, defaultPrevented: false, stopped: false,
+            preventDefault() { this.defaultPrevented = true; },
+            stopImmediatePropagation() { this.stopped = true; },
+        };
+        page.windowListeners[type](event);
+        events.push(event);
+    };
+    fire('pointerdown', target, 0);
+    fire('mousedown', target, 1);
+    between?.();
+    fire('pointerup', releaseOn, 0);
+    fire('mouseup', releaseOn, 1);
+    fire('click', releaseOn, 1);
+
+    return events;
+};
+
+const reachedYouTube = (events) => events.filter(({ stopped }) => !stopped).map(({ type }) => type);
+
 const findPageButton = (page) => page.owner.children.find(({ id }) => id === 'ytdm-add-video') ?? page.document.body.children.find(({ id }) => id === 'ytdm-add-video');
 
 // What YouTube's single-page navigation looks like to the script.
@@ -260,10 +284,9 @@ test('clicking a thumbnail button adds that video without opening it', async () 
     page.run('scanThumbnails')();
     const button = thumbButton(link);
 
-    const event = { defaultPrevented: false, propagationStopped: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation() { this.propagationStopped = true; } };
-    button.click(event);
-    assert.equal(event.defaultPrevented, true);
-    assert.equal(event.propagationStopped, true);
+    const events = mouseClick(page, button);
+    assert.deepEqual(reachedYouTube(events), []);
+    assert.equal(events.at(-1).defaultPrevented, true);
     assert.equal(button.textContent, '…');
     await settle();
 
@@ -277,7 +300,7 @@ test('thumbnail buttons show already-tracked and failed adds', async () => {
     const already = await loadYouTube({ path: '/', sendMessageImpl: () => ({ ok: true, alreadyTracked: true, message: 'Video is already being tracked' }) });
     const alreadyLink = addThumbnail(already, `/watch?v=${VIDEO_ID}`);
     already.run('scanThumbnails')();
-    thumbButton(alreadyLink).click();
+    mouseClick(already, thumbButton(alreadyLink));
     await settle();
     assert.equal(thumbButton(alreadyLink).textContent, '✓');
     assert.equal(thumbButton(alreadyLink).title, 'Already in ytdm');
@@ -285,7 +308,7 @@ test('thumbnail buttons show already-tracked and failed adds', async () => {
     const failed = await loadYouTube({ path: '/', sendMessageImpl: () => ({ ok: false, message: 'Could not reach http://nas.local:8080' }) });
     const failedLink = addThumbnail(failed, `/watch?v=${VIDEO_ID}`);
     failed.run('scanThumbnails')();
-    thumbButton(failedLink).click();
+    mouseClick(failed, thumbButton(failedLink));
     await settle();
     assert.equal(thumbButton(failedLink).textContent, '!');
     assert.equal(thumbButton(failedLink).dataset.state, 'error');
@@ -297,7 +320,7 @@ test('a recycled thumbnail drops the previous video result', async () => {
     const link = addThumbnail(page, `/watch?v=${VIDEO_ID}`);
     page.run('scanThumbnails')();
     const button = thumbButton(link);
-    button.click();
+    mouseClick(page, button);
     await settle();
     assert.equal(button.dataset.state, 'done');
 
@@ -307,7 +330,7 @@ test('a recycled thumbnail drops the previous video result', async () => {
     link.href = `https://www.youtube.com/watch?v=${OTHER_VIDEO_ID}`;
     link.listeners.mouseenter();
     assert.equal(button.dataset.state, 'idle');
-    button.click();
+    mouseClick(page, button);
     await settle();
     assert.deepEqual(page.calls.messages.at(-1), { type: 'add-video', videoId: OTHER_VIDEO_ID });
 });
@@ -323,15 +346,86 @@ test('a thumbnail recycled mid-add keeps showing the new video', async () => {
     const link = addThumbnail(page, `/watch?v=${VIDEO_ID}`);
     page.run('scanThumbnails')();
     const button = thumbButton(link);
-    button.click();
+    mouseClick(page, button);
 
     link.href = `https://www.youtube.com/watch?v=${OTHER_VIDEO_ID}`;
     finishAdd({ ok: true, alreadyTracked: false, message: 'Added "A video"' });
     await settle();
 
-    assert.equal(button.dataset.state, 'busy', 'the stale result is not applied');
-    link.listeners.mouseenter();
-    assert.equal(button.dataset.state, 'idle');
+    assert.equal(button.dataset.state, 'idle', 'the stale result is not applied');
+});
+
+// YouTube's hover preview: a second thumbnail link in a player laid over the first.
+const addPreview = (page, href) => {
+    const preview = new FakeElement('ytd-video-preview');
+    const link = addThumbnail(page, href);
+    const video = new FakeElement('video');
+    link.append(video);
+    preview.append(link);
+
+    return { link, video };
+};
+
+test('a click on a + that the hover preview just covered adds the video instead of opening it', async () => {
+    const page = await loadYouTube({ path: '/' });
+    const link = addThumbnail(page, `/watch?v=${VIDEO_ID}`);
+    page.run('scanThumbnails')();
+    const preview = addPreview(page, `/watch?v=${VIDEO_ID}`);
+    page.document.pointElements = [preview.video, preview.link, thumbButton(link), link];
+
+    assert.deepEqual(reachedYouTube(mouseClick(page, preview.video)), []);
+    await settle();
+    assert.deepEqual(page.calls.messages, [{ type: 'add-video', videoId: VIDEO_ID }]);
+
+    // The preview's own + then shows the result too.
+    page.run('scanThumbnails')();
+    assert.equal(thumbButton(preview.link).textContent, '✓');
+    assert.equal(thumbButton(link).textContent, '✓');
+});
+
+test('the preview appearing or vanishing mid-click does not open the video', async () => {
+    const page = await loadYouTube({ path: '/' });
+    const link = addThumbnail(page, `/watch?v=${VIDEO_ID}`);
+    page.run('scanThumbnails')();
+    const preview = addPreview(page, `/watch?v=${VIDEO_ID}`);
+    const between = () => {
+        page.document.pointElements = [preview.video, thumbButton(link), link];
+    };
+
+    assert.deepEqual(reachedYouTube(mouseClick(page, thumbButton(link), { between, releaseOn: preview.video })), []);
+    await settle();
+    assert.equal(page.calls.messages.length, 1);
+    // Released on something that isn't a + at all: nothing opens, nothing is added.
+    assert.deepEqual(reachedYouTube(mouseClick(page, thumbButton(link), { releaseOn: link })), []);
+    await settle();
+    assert.equal(page.calls.messages.length, 1);
+});
+
+test('clicks elsewhere on thumbnails and previews still open the video', async () => {
+    const page = await loadYouTube({ path: '/' });
+    const link = addThumbnail(page, `/watch?v=${VIDEO_ID}`);
+    page.run('scanThumbnails')();
+    const preview = addPreview(page, `/watch?v=${VIDEO_ID}`);
+    page.document.pointElements = [preview.video, preview.link, link];
+    const all = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
+
+    assert.deepEqual(reachedYouTube(mouseClick(page, link)), all);
+    assert.deepEqual(reachedYouTube(mouseClick(page, preview.video)), all);
+    // Once the preview has its own +, one hidden beneath it no longer counts.
+    page.run('scanThumbnails')();
+    page.document.pointElements = [preview.video, preview.link, thumbButton(link), link];
+    assert.deepEqual(reachedYouTube(mouseClick(page, preview.video)), all);
+    assert.equal(page.calls.messages.length, 0);
+});
+
+test('clicking a + again while it is adding neither opens the video nor adds it twice', async () => {
+    const page = await loadYouTube({ path: '/', sendMessageImpl: () => new Promise(() => {}) });
+    const link = addThumbnail(page, `/watch?v=${VIDEO_ID}`);
+    page.run('scanThumbnails')();
+    mouseClick(page, thumbButton(link));
+
+    assert.deepEqual(reachedYouTube(mouseClick(page, thumbButton(link))), []);
+    assert.equal(page.calls.messages.length, 1);
 });
 
 test('no thumbnail buttons when turned off, and turning off removes them', async () => {

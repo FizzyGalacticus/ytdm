@@ -90,11 +90,11 @@
     opacity: 1;
 }
 
-.ytdm-thumb-add:hover:not(:disabled) {
+.ytdm-thumb-add:hover:not([data-state="busy"]) {
     background: #d93025;
 }
 
-.ytdm-thumb-add:disabled {
+.ytdm-thumb-add[data-state="busy"] {
     cursor: progress;
 }
 

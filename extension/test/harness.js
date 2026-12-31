@@ -115,14 +115,23 @@ class FakeElement {
         return this.listeners.click?.(event);
     }
 
-    // Supports tag-name selectors only (e.g. 'img'), searching descendants depth-first.
-    querySelector(tagName) {
+    // Supports a single tag name or class (e.g. 'img', '.some-class').
+    matches(selector) {
+        return selector.startsWith('.') ? this.className === selector.slice(1) : this.tagName === selector;
+    }
+
+    closest(selector) {
+        return this.matches(selector) ? this : (this.parentElement?.closest(selector) ?? null);
+    }
+
+    // Searches descendants depth-first.
+    querySelector(selector) {
         for (const child of this.children) {
-            if (child.tagName === tagName) {
+            if (child.matches?.(selector)) {
                 return child;
             }
 
-            const match = child.querySelector?.(tagName);
+            const match = child.querySelector?.(selector);
             if (match) {
                 return match;
             }
@@ -156,6 +165,11 @@ const createDocument = (initialElements = {}) => {
             const match = this.selectors[selector];
 
             return (typeof match === 'function' ? match() : match) ?? [];
+        },
+        // Set to what is under the pointer, topmost first.
+        pointElements: [],
+        elementsFromPoint() {
+            return this.pointElements;
         },
         createElement: (tagName) => new FakeElement(tagName),
         addEventListener: (type, listener) => {
@@ -317,6 +331,7 @@ const loadScripts = (scripts, options = {}) => {
     calls.windowClosed = 0;
     const document = createDocument(elements);
     const mutationObservers = [];
+    const windowListeners = {};
 
     const context = vm.createContext({
         browser: ext,
@@ -324,6 +339,9 @@ const loadScripts = (scripts, options = {}) => {
         document,
         window: {
             location,
+            addEventListener: (type, listener) => {
+                windowListeners[type] = listener;
+            },
             close: () => {
                 calls.windowClosed++;
             },
@@ -371,7 +389,7 @@ const loadScripts = (scripts, options = {}) => {
         vm.runInContext(fs.readFileSync(path.join(SRC_DIR, script), 'utf8'), context, { filename: script });
     }
 
-    return { run: (expression) => vm.runInContext(expression, context), storage, calls, listeners, document, location, mutationObservers, elements: document.elements };
+    return { run: (expression) => vm.runInContext(expression, context), storage, calls, listeners, document, location, mutationObservers, windowListeners, elements: document.elements };
 };
 
 module.exports = { PATREON_COOKIES, SERVER_URL, SIGNED_IN_COOKIES, FakeElement, loadScripts, okResponse, settle, waitFor };
