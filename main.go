@@ -17,6 +17,10 @@ import (
 
 func main() {
 	if len(os.Args) > 1 && os.Args[1] == "migrate-db" {
+		// An explicit database path is relative to where the command is run.
+		if !strings.Contains(strings.Join(os.Args[2:], " "), "-sqlite-path") {
+			useBinaryDir()
+		}
 		if err := runMigrateDB(os.Args[2:], os.Getenv, os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "migrate-db: %v\n", err)
 			os.Exit(1)
@@ -29,6 +33,11 @@ func main() {
 	log.SetOutput(io.MultiWriter(os.Stdout, logBuffer))
 	log.Println("Starting YouTube Media Downloader")
 	log.Printf("App commit: %s", getAppCommit())
+
+	useBinaryDir()
+	if dir, err := os.Getwd(); err == nil {
+		log.Printf("Working directory: %s", dir)
+	}
 
 	// Load configuration
 	config, err := LoadConfig("data/config.json")

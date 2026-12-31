@@ -65,7 +65,7 @@ func DefaultConfig() *Config {
 		CheckInterval:      "5m0s",
 		RetentionDays:      7,
 		DisablePruning:     false,
-		DownloadDir:        "/app/downloads",
+		DownloadDir:        "downloads",
 		FileNamePattern:    "%(upload_date>%Y-%m-%d)s %(title)s-%(id)s.%(ext)s",
 		APIPort:            8080,
 		MaxConcurrent:      3,
@@ -147,7 +147,7 @@ func applyConfigDefaults(c *Config) {
 		c.CheckInterval = "5m0s"
 	}
 	if c.DownloadDir == "" {
-		c.DownloadDir = "/app/downloads"
+		c.DownloadDir = "downloads"
 	}
 	if c.YtDlp.UpdateInterval == "" {
 		c.YtDlp.UpdateInterval = "24h0m0s"
