@@ -25,8 +25,8 @@ import (
 // the channel's videos: exactly, when the file, its tags, or its .info.json name the video,
 // or else by title and length against everything the channel has published. A match is
 // renamed like a download, gets the companion files it lacks, and is tracked from then on.
-// Anything uncertain, and any second copy of a video ytdm already has, waits for the user.
-// Nothing is deleted without them asking for it.
+// Anything uncertain waits for the user. Of two copies of one video the better one is kept,
+// and the other is deleted; that's the only thing deleted without asking.
 
 const (
 	importScanInterval = time.Minute
@@ -85,6 +85,7 @@ func RunImporter(ctx context.Context, config *Config, store *storage.Storage) {
 		if enabled {
 			im.scan(ctx, time.Now())
 		}
+		im.settleDuplicates()
 		select {
 		case <-ctx.Done():
 			return
@@ -116,6 +117,7 @@ type localFile struct {
 	size     int64
 	modTime  time.Time
 	duration int
+	quality  mediaQuality
 	titles   []string
 	ids      []string // videos named by its tags or .info.json
 	group    []string // the file and its companions
@@ -259,8 +261,9 @@ func (im importer) inspect(ch storage.Channel, name string) (localFile, error) {
 	if _, err := exec.LookPath(ffprobePath); err != nil {
 		f.problem = "ffprobe (part of ffmpeg) isn't installed, so the video's length is unknown"
 	} else {
-		var tags map[string]string
-		f.duration, tags = probeMedia(filepath.Join(dir, name))
+		media := probeMedia(filepath.Join(dir, name))
+		tags := media.tags
+		f.duration, f.quality = media.seconds, media.quality
 		if f.duration == 0 {
 			f.problem = "This file can't be read as a video. It may be damaged or incomplete"
 		}
@@ -305,29 +308,6 @@ func (im importer) inspect(ch storage.Channel, name string) (localFile, error) {
 	}
 	f.titles = append(f.titles, titleFromFilename(name, ch.Name))
 	return f, nil
-}
-
-// probeMedia returns a video file's length in seconds and its tags, with lowercase names.
-func probeMedia(path string) (seconds int, tags map[string]string) {
-	out, err := exec.Command(ffprobePath, "-v", "quiet", "-print_format", "json", "-show_format", path).Output()
-	if err != nil {
-		return 0, nil
-	}
-	var probe struct {
-		Format struct {
-			Duration string            `json:"duration"`
-			Tags     map[string]string `json:"tags"`
-		} `json:"format"`
-	}
-	if json.Unmarshal(out, &probe) != nil {
-		return 0, nil
-	}
-	length, _ := strconv.ParseFloat(probe.Format.Duration, 64)
-	tags = map[string]string{}
-	for key, value := range probe.Format.Tags {
-		tags[strings.ToLower(key)] = value
-	}
-	return int(length), tags
 }
 
 // videoIDFromURL returns the ID of the YouTube video or Patreon post a URL points at.
@@ -743,7 +723,8 @@ func (im importer) importOrAsk(ch storage.Channel, f localFile, c storage.Import
 	if existing, ok, err := im.downloadedCopy(ch, c); err != nil {
 		return false, err
 	} else if ok {
-		return false, im.askUser(ch, f, now, "ytdm already has this video", &existing, nil)
+		_, err := im.keepBetterCopy(ch, f, existing, now)
+		return false, err
 	}
 	if downloads.Has(c.ID) {
 		return false, nil // once that's done, this is a second copy
@@ -753,6 +734,103 @@ func (im importer) importOrAsk(ch storage.Channel, f localFile, c storage.Import
 		return false, im.askUser(ch, f, now, "Importing it failed: "+err.Error(), nil, []storage.ImportCandidate{c})
 	}
 	return true, nil
+}
+
+// keepBetterCopy settles a file being another copy of a downloaded video: the better one
+// stays, or ytdm's when they're equal. If it isn't clear that they're the same recording,
+// or which is better, the user is asked. It returns what happened.
+func (im importer) keepBetterCopy(ch storage.Channel, f localFile, existing storage.ImportCandidate, now time.Time) (string, error) {
+	if downloads.Has(existing.ID) {
+		return "That video is downloading. The copies are compared when it's done", nil
+	}
+	dir := im.downloader.channelDir(ch.Name)
+	var names []string
+	for name := range listFileNames(dir) {
+		if name != f.name {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	current := mainVideoFile(names, existing.ID)
+	media := mediaInfo{}
+	if current != "" {
+		media = probeMedia(filepath.Join(dir, current))
+	}
+	ask := func(reason string) (string, error) {
+		return reason + ". Choose which copy to keep", im.askUser(ch, f, now, reason, &existing, nil)
+	}
+	switch {
+	case f.problem != "":
+		return ask(f.problem)
+	case !f.quality.known() || !media.quality.known():
+		return ask("ytdm already has this video, but the copies' quality can't be compared")
+	case absInt(f.duration-media.seconds) > sameLengthSeconds:
+		return ask("ytdm already has this video, but the copies differ in length")
+	}
+
+	if compareQuality(f.quality, media.quality) > 0 {
+		if err := im.importFile(ch, f, existing, existing.ID); err != nil {
+			return ask("ytdm already has this video, and replacing it with this better copy failed: " + err.Error())
+		}
+		logScopef("channel", ch.ID, ch.Name, "Replaced %s (%s) with the better copy %s (%s)", current, media.quality, f.name, f.quality)
+		return "Your file is better than ytdm's copy, so it's used instead", nil
+	}
+	if err := im.deleteFile(ch, f); err != nil {
+		return "", err
+	}
+	logScopef("channel", ch.ID, ch.Name, "Deleted %s (%s): %s is as good or better (%s)", f.name, f.quality, current, media.quality)
+	return "ytdm's copy is as good or better, so your file was deleted", nil
+}
+
+// deleteFile deletes a file and its companions.
+func (im importer) deleteFile(ch storage.Channel, f localFile) error {
+	for _, name := range f.group {
+		if err := os.Remove(filepath.Join(im.downloader.channelDir(ch.Name), name)); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return im.store.DeleteImportFile(ch.ID, f.name)
+}
+
+// settleDuplicates keeps the better copy of videos that were downloaded from both YouTube
+// and Patreon, when it's certain that they're the same. Other pairs stay with the user.
+func (im importer) settleDuplicates() {
+	importShared.files.Lock()
+	defer importShared.files.Unlock()
+	reviews, err := im.store.OpenDuplicates()
+	if err != nil {
+		log.Printf("Failed to load duplicates: %v", err)
+		return
+	}
+	settled := map[string]bool{}
+	for _, review := range reviews {
+		a, b := review.Videos[0], review.Videos[1]
+		if a.Status != "downloaded" || b.Status != "downloaded" || settled[a.ID] || settled[b.ID] || downloads.Has(a.ID) || downloads.Has(b.ID) {
+			continue
+		}
+		ch, ok := im.store.GetChannel(review.ChannelID)
+		if !ok {
+			continue
+		}
+		dir := im.downloader.channelDir(ch.Name)
+		// The files' own lengths, since the sites' can be missing.
+		mediaA, mediaB := probeMedia(findVideoFileForID(dir, a.ID)), probeMedia(findVideoFileForID(dir, b.ID))
+		if !mediaA.quality.known() || !mediaB.quality.known() ||
+			judgeDuplicate(compareTitles(a.Title, b.Title), publishGap(a.PublishDate, b.PublishDate), mediaA.seconds, mediaB.seconds) != sameVideo {
+			continue
+		}
+		keep, drop := a, b
+		better := compareQuality(mediaA.quality, mediaB.quality)
+		if better < 0 || (better == 0 && ch.PreferPatreon && b.Source == sitePatreon) {
+			keep, drop = b, a
+		}
+		if err := im.downloader.dropDuplicate(im.store, keep, drop); err != nil {
+			logScopef("channel", ch.ID, ch.Name, "Failed to remove %s, a duplicate of %s: %v", drop.ID, keep.ID, err)
+			continue
+		}
+		settled[a.ID], settled[b.ID] = true, true
+		logScopef("channel", ch.ID, ch.Name, "%s (%s) and %s (%s) are the same video; kept %s", a.ID, mediaA.quality, b.ID, mediaB.quality, keep.ID)
+	}
 }
 
 // downloadedCopy finds the downloaded video a candidate is, whichever site its copy is from.
@@ -875,6 +953,7 @@ func (im importer) importFile(ch storage.Channel, f localFile, c storage.ImportC
 	if err != nil {
 		return err
 	}
+	metadata.Duration = f.duration // sites don't always give it
 	stem, ok := episodeVideoFilenameStem(metadata)
 	if !ok {
 		return fmt.Errorf("the video's upload date is unknown")

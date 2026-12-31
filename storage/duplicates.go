@@ -19,6 +19,8 @@ type ChannelVideo struct {
 	Duration     int       `json:"duration"` // seconds, 0 when unknown
 	// IDs are the video's IDs on every source it was found on, ID included.
 	IDs []string `json:"ids"`
+	// Quality describes the file. It isn't stored; the API fills it in.
+	Quality string `json:"quality,omitempty"`
 }
 
 // OnSource reports whether the video was found on a source.

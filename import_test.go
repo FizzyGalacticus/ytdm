@@ -355,6 +355,9 @@ func TestImportVideosNoLongerOnTheSite(t *testing.T) {
 		t.Fatalf("left = %+v", left)
 	}
 	stem := "S2026E0504102030 DeletedVideoAboutBees-ytvideo0008"
+	if data, _ := os.ReadFile(filepath.Join(it.dir, stem+".nfo")); !strings.Contains(string(data), "<runtime>6</runtime>") {
+		t.Errorf("the .nfo lacks the file's length: %s", data)
+	}
 	it.wantFiles(withExts(stem, ".mp4", ".nfo", ".info.json")...)
 	if _, ok := it.downloaded()["ytvideo0008"]; !ok {
 		t.Error("not tracked again")
@@ -410,5 +413,110 @@ func TestImportSetting(t *testing.T) {
 	api.handleConfig(httptest.NewRecorder(), httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(`{"import_files":false}`)))
 	if cfg.ImportFiles || !strings.Contains(shown(), `"import_files":false`) {
 		t.Errorf("turning it off didn't stick: %s", shown())
+	}
+}
+
+func (it *importTest) addQuality(name string, seconds, width, height, kbps int, codec string) {
+	it.Helper()
+	path := filepath.Join(it.dir, name)
+	it.write(path, fmt.Sprintf(`{"format":{"duration":"%d.2"},"streams":[{"codec_type":"video","codec_name":%q,"width":%d,"height":%d,"avg_frame_rate":"30/1","bit_rate":"%d"}]}`,
+		seconds, codec, width, height, kbps*1000), 0644)
+	at := it.now.Add(-time.Hour)
+	if err := os.Chtimes(path, at, at); err != nil {
+		it.Fatal(err)
+	}
+}
+
+func TestImportKeepsTheBetterCopy(t *testing.T) {
+	const mine = "Building a Garden Shed [ytvideo0001].webm"
+	for name, tc := range map[string]struct {
+		seconds, width, height, kbps int
+		kept                         string // "mine", "ytdm", or "both"
+	}{
+		"higher resolution":          {600, 1920, 1080, 2000, "mine"},
+		"higher bitrate":             {600, 1280, 720, 4000, "mine"},
+		"lower resolution":           {600, 854, 480, 9000, "ytdm"},
+		"the same":                   {600, 1280, 720, 2010, "ytdm"},
+		"better, but another length": {900, 1920, 1080, 9000, "both"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			it := newImportTest(t)
+			if err := it.api.storage.MarkVideoAsDownloaded("UCboth", "ytvideo0001", "Building a Garden Shed", importPublished); err != nil {
+				t.Fatal(err)
+			}
+			it.addQuality(shedStem+".mp4", 600, 1280, 720, 2000, "h264")
+			it.addQuality(mine, tc.seconds, tc.width, tc.height, tc.kbps, "h264")
+			left := it.scan()
+			switch tc.kept {
+			case "mine":
+				it.wantFiles(withExts(shedStem, ".webm", ".nfo", ".jpg", ".info.json", ".en.srt")...)
+			case "ytdm":
+				it.wantFiles(shedStem + ".mp4")
+			case "both":
+				it.wantFiles(shedStem+".mp4", mine)
+			}
+			if (len(left) == 1) != (tc.kept == "both") {
+				t.Errorf("left = %+v", left)
+			}
+			if _, ok := it.downloaded()["ytvideo0001"]; !ok || len(it.downloaded()) != 1 {
+				t.Errorf("downloaded = %+v", it.downloaded())
+			}
+		})
+	}
+}
+
+func TestSettleDuplicatesKeepsTheBetterCopy(t *testing.T) {
+	for name, tc := range map[string]struct {
+		title string
+		kept  string
+	}{
+		"the same video": {"Secret Workshop Tour Uncut", "patreon-1001"},
+		"only similar":   {"Secret Workshop Visit Uncut", "both"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			it := newImportTest(t)
+			for id, title := range map[string]string{"ytvideo0009": tc.title, "patreon-1001": "Secret Workshop Tour Uncut"} {
+				if err := it.api.storage.MarkVideoAsDownloaded("UCboth", id, title, importPublished); err != nil {
+					t.Fatal(err)
+				}
+			}
+			it.addQuality("S2026E0504102030 A-ytvideo0009.mp4", 700, 1280, 720, 2000, "h264")
+			it.addQuality("S2026E0504102030 B-patreon-1001.mp4", 700, 1920, 1080, 2000, "h264")
+			if err := it.api.storage.FlagDuplicate("ytvideo0009", "patreon-1001"); err != nil {
+				t.Fatal(err)
+			}
+			it.im.settleDuplicates()
+			open, _ := it.api.storage.OpenDuplicates()
+			if tc.kept == "both" {
+				if len(it.files()) != 2 || len(open) != 1 {
+					t.Errorf("files = %v, open = %+v", it.files(), open)
+				}
+				return
+			}
+			it.wantFiles("S2026E0504102030 B-patreon-1001.mp4")
+			if _, ok := it.downloaded()[tc.kept]; !ok || len(it.downloaded()) != 1 || len(open) != 0 {
+				t.Errorf("downloaded = %+v, open = %+v", it.downloaded(), open)
+			}
+		})
+	}
+}
+
+func TestCompareQuality(t *testing.T) {
+	hd := mediaQuality{1920, 1080, 30, 4e6, "h264"}
+	for name, tc := range map[string]struct {
+		other mediaQuality
+		want  int
+	}{
+		"same":                            {hd, 0},
+		"720p at a higher bitrate":        {mediaQuality{1280, 720, 30, 9e6, "h264"}, 1},
+		"4K":                              {mediaQuality{3840, 2160, 30, 4e6, "h264"}, -1},
+		"60 fps":                          {mediaQuality{1920, 1080, 60, 4e6, "h264"}, -1},
+		"slightly cropped, same bitrate":  {mediaQuality{1920, 1072, 30, 4e6, "h264"}, 0},
+		"AV1 at a somewhat lower bitrate": {mediaQuality{1920, 1080, 30, 3e6, "av1"}, -1},
+		"bitrate unknown":                 {mediaQuality{1920, 1080, 30, 0, "h264"}, 0},
+	} {
+		if got := compareQuality(hd, tc.other); got != tc.want {
+			t.Errorf("%s: %d, want %d", name, got, tc.want)
+		}
 	}
 }

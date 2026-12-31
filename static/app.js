@@ -730,18 +730,18 @@ function renderFileDuplicate(file, index) {
     return `
         <div class="border-top border-secondary py-3">
             <div class="d-flex justify-content-between align-items-center mb-2">
-                <span class="small text-muted">${escapeHtml(file.channel_name)}</span>
-                <button class="btn btn-success btn-sm" onclick="resolveImport(${index}, 'ignore')">Keep both</button>
+                <span class="small text-muted">${escapeHtml(file.channel_name)} · ${escapeHtml(file.reason)}</span>
+                <button class="btn btn-success btn-sm flex-shrink-0" onclick="resolveImport(${index}, 'ignore')">Keep both</button>
             </div>
             <div class="row g-3">
                 <div class="col-md-6">
                     <strong class="text-break">${escapeHtml(file.name)}</strong>
-                    <div class="small text-muted mb-2">Your file · ${formatLength(file.duration)} · ${formatFileSize(file.size)}</div>
+                    <div class="small text-muted mb-2">Your file · ${formatLength(file.duration)}${file.quality ? ` · ${escapeHtml(file.quality)}` : ''} · ${formatFileSize(file.size)}</div>
                     <button class="btn btn-outline-danger btn-sm" onclick="resolveImport(${index}, 'replace')">Keep only this file</button>
                 </div>
                 <div class="col-md-6">
                     <strong class="text-break">${escapeHtml(existing.title || existing.id)}</strong>
-                    <div class="small text-muted mb-2">In ytdm · ${importVideoDetails(existing)}</div>
+                    <div class="small text-muted mb-2">In ytdm · ${importVideoDetails(existing)}${existing.quality ? ` · ${escapeHtml(existing.quality)}` : ''}</div>
                     <button class="btn btn-outline-danger btn-sm" onclick="resolveImport(${index}, 'delete')">Keep only ytdm's copy</button>
                 </div>
             </div>
@@ -813,7 +813,7 @@ function renderDuplicate(pair, index) {
                     ${videoPageLink(video.id)}
                     <div>
                         <strong>${escapeHtml(video.title || video.id)}</strong>
-                        <div class="small text-muted">${escapeHtml(sourceInfo(video.source).label)} · ${formatLength(video.duration)} · Published ${escapeHtml(published)} · ${video.status === 'downloaded' ? 'Downloaded' : 'Not downloaded'}</div>
+                        <div class="small text-muted">${escapeHtml(sourceInfo(video.source).label)} · ${formatLength(video.duration)}${video.quality ? ` · ${escapeHtml(video.quality)}` : ''} · Published ${escapeHtml(published)} · ${video.status === 'downloaded' ? 'Downloaded' : 'Not downloaded'}</div>
                     </div>
                 </div>
                 <button class="btn btn-outline-danger btn-sm" onclick="resolveDuplicate(${index}, ${i})" ${blocked ? 'disabled title="Available once this copy is downloaded"' : ''}>

@@ -16,6 +16,8 @@ type ImportCandidate struct {
 	Source      string    `json:"source"`
 	PublishDate time.Time `json:"publish_date"`
 	Duration    int       `json:"duration"` // seconds, 0 when unknown
+	// Quality describes the downloaded file. It isn't stored; the API fills it in.
+	Quality string `json:"quality,omitempty"`
 }
 
 // ImportFile is a video file in a channel's folder that needs the user's decision.
@@ -29,6 +31,7 @@ type ImportFile struct {
 	Status      string    `json:"status"` // open or ignored
 	Reason      string    `json:"reason"`
 	CheckedAt   time.Time `json:"checked_at"`
+	Quality     string    `json:"quality,omitempty"` // filled in by the API, not stored
 	// DuplicateOf is set when the file is another copy of a video that's already downloaded.
 	DuplicateOf *ImportCandidate  `json:"duplicate_of,omitempty"`
 	Candidates  []ImportCandidate `json:"candidates,omitempty"`

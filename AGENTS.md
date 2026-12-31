@@ -35,6 +35,7 @@ Primary runtime artifacts:
 - `duplicates.go`: matching a channel's YouTube videos with its Patreon ones, and the review endpoint
 - `channel_merge.go`: merging two channels (files, database, then a duplicate check)
 - `import.go`, `import_api.go`: importing video files ytdm didn't create, and the decisions left to the user
+- `quality.go`: reading a video file's quality and comparing copies
 - `notify.go`: webhook notifications (event types, ntfy and JSON delivery, templates)
 - `scheduler.go`: periodic jobs
 - `downloader.go`: `yt-dlp` interaction and download flow
@@ -120,13 +121,13 @@ Primary runtime artifacts:
 - `videos.primary_source_id` is the source whose copy is downloaded and whose ID names the files
 
 11. Duplicate matching (`duplicates.go`):
-- Never delete a file because of a match. Only an explicit answer to `POST /api/duplicates` does, and only when the kept copy is downloaded
+- When both copies are downloaded and `judgeDuplicate` is certain, `settleDuplicates` keeps the better one (`compareQuality` in `quality.go`) and deletes the other. Never delete on anything less certain; those wait for `POST /api/duplicates`
 - Only equal title words and numbers, near-equal lengths, and close dates link two uploads automatically (`sameVideo`). Anything less certain is downloaded and put in `duplicate_reviews`
 - Matching runs for each newly found video on either link, so it works whichever copy appears first. Dismissed pairs stay recorded so they aren't raised again
 
 12. Importing files (`import.go`):
 - Only an exact ID, or an equal title with a matching length, imports a file by itself. Anything else goes to `import_files` for the user
-- Only an explicit answer to `POST /api/imports` deletes a file. Import failures put every file back
+- A second copy of a downloaded video is settled by quality (`keepBetterCopy`), but only when both files are readable and equally long; otherwise the user is asked. No other file is deleted without an answer to `POST /api/imports`. Import failures put every file back
 - Imported videos follow the channel's retention from the import date (a deliberate choice)
 - Files the user already had (`.nfo`, images, subtitles) are renamed, never overwritten
 

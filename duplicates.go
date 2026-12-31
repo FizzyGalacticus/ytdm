@@ -18,9 +18,9 @@ import (
 //
 // A YouTube video embedded in a Patreon post has the same ID on both, which is exact.
 // Separate uploads can only be compared by title, length, and date. Only a pair that agrees
-// on all three is treated as one video automatically, and then the second copy just isn't
-// downloaded. Anything less certain is downloaded and listed for the user to decide. No
-// file is ever deleted because of a match alone.
+// on all three is treated as one video automatically: the second copy isn't downloaded, or
+// when both are on disk, the better one is kept (settleDuplicates). Anything less certain is
+// downloaded and listed for the user to decide.
 
 type duplicateVerdict int
 
@@ -290,6 +290,16 @@ func matchDuplicates(ch storage.Channel, videos []VideoInfo, store *storage.Stor
 	return keep, review
 }
 
+// dropDuplicate deletes one copy's files and makes both one video from then on.
+func (d *Downloader) dropDuplicate(store *storage.Storage, keep, drop storage.ChannelVideo) error {
+	if drop.Status == "downloaded" {
+		if err := d.RemoveVideoResources(storage.Video{ID: drop.ID}); err != nil {
+			return err
+		}
+	}
+	return store.MergeVideos(keep.ID, drop.ID)
+}
+
 // handleDuplicates lists the pairs of videos that may be the same (GET), or takes the
 // user's answer for one (POST): {"video_ids": [a, b], "keep": a} deletes b's files and
 // treats both as one video from then on. Without "keep", both stay and the pair isn't
@@ -301,6 +311,14 @@ func (api *APIServer) handleDuplicates(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
+		downloader := NewDownloader(api.config)
+		for i := range reviews {
+			for j := range reviews[i].Videos {
+				if v := &reviews[i].Videos[j]; v.Status == "downloaded" {
+					v.Quality = qualityText(findVideoFileForID(downloader.channelDir(reviews[i].ChannelName), v.ID))
+				}
+			}
+		}
 		api.sendSuccess(w, reviews)
 		return
 	}
@@ -352,14 +370,8 @@ func (api *APIServer) handleDuplicates(w http.ResponseWriter, r *http.Request) {
 		api.sendError(w, http.StatusConflict, "The copy to keep isn't downloaded yet, so the other one can't be deleted")
 		return
 	}
-	if drop.Status == "downloaded" {
-		if err := NewDownloader(api.config).RemoveVideoResources(storage.Video{ID: drop.ID}); err != nil {
-			api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to delete %s: %v", drop.ID, err))
-			return
-		}
-	}
-	if err := api.storage.MergeVideos(keep.ID, drop.ID); err != nil {
-		api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to save: %v", err))
+	if err := NewDownloader(api.config).dropDuplicate(api.storage, keep, drop); err != nil {
+		api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to remove %s: %v", drop.ID, err))
 		return
 	}
 	logScopef("channel", review.ChannelID, review.ChannelName, "Kept %s and removed its duplicate %s", keep.ID, drop.ID)

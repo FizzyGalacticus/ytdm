@@ -58,6 +58,15 @@ func (api *APIServer) handleImports(w http.ResponseWriter, r *http.Request) {
 			_, err := os.Stat(filepath.Join(downloader.channelDir(f.ChannelName), f.Name))
 			return f.Status != "open" || err != nil
 		})
+		for i := range files {
+			dir := downloader.channelDir(files[i].ChannelName)
+			files[i].Quality = qualityText(filepath.Join(dir, files[i].Name))
+			if existing := files[i].DuplicateOf; existing != nil {
+				names := importableNames(listFileNames(dir))
+				names = slices.DeleteFunc(names, func(name string) bool { return name == files[i].Name })
+				existing.Quality = qualityText(filepath.Join(dir, mainVideoFile(names, existing.ID)))
+			}
+		}
 		api.sendSuccess(w, files)
 		return
 	}
@@ -110,14 +119,8 @@ func (api *APIServer) handleImports(w http.ResponseWriter, r *http.Request) {
 		api.sendSuccess(w, map[string]string{"message": "The file is left alone"})
 
 	case "delete":
-		for _, name := range file.group {
-			if err := os.Remove(filepath.Join(downloader.channelDir(ch.Name), name)); err != nil && !os.IsNotExist(err) {
-				api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to delete %s: %v", name, err))
-				return
-			}
-		}
-		if err := api.storage.DeleteImportFile(ch.ID, entry.Name); err != nil {
-			api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to save: %v", err))
+		if err := im.deleteFile(ch, file); err != nil {
+			api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to delete the file: %v", err))
 			return
 		}
 		logScopef("channel", ch.ID, ch.Name, "Deleted %s on request (%d file(s))", entry.Name, len(file.group))
@@ -164,11 +167,12 @@ func (api *APIServer) handleImports(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if have {
-			if err := im.askUser(ch, file, time.Now(), "ytdm already has this video", &existing, nil); err != nil {
-				api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to save: %v", err))
+			message, err := im.keepBetterCopy(ch, file, existing, time.Now())
+			if err != nil {
+				api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to compare the copies: %v", err))
 				return
 			}
-			api.sendSuccess(w, map[string]any{"message": "ytdm already has this video. Choose which copy to keep", "duplicate": true})
+			api.sendSuccess(w, map[string]any{"message": message, "duplicate": true})
 			return
 		}
 		if err := im.importFile(ch, file, video, ""); err != nil {
