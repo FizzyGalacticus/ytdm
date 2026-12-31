@@ -38,6 +38,9 @@ WORKDIR /app
 # Copy binary from build stage
 COPY --from=builder /build/ytdm .
 
+# Used when the config has no download_dir; matches the volume in docker-compose.yml
+ENV YTDM_DEFAULT_DOWNLOAD_DIR=/app/downloads
+
 # Expose API port
 EXPOSE 8080
 

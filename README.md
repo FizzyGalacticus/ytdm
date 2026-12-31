@@ -50,7 +50,7 @@ Access the web UI at `http://localhost:8080`
 
 yt-dlp needs a JavaScript runtime for YouTube. It uses Deno when that's installed; otherwise ytdm tells it to use Node.js. The Docker image includes Deno.
 
-Outside Docker, `data/` and `downloads/` are kept next to the `ytdm` binary, wherever you start it from. If the directory you start it in already has ytdm's `data/`, that one is used. To keep downloads somewhere else, set `download_dir` in the config.
+Outside Docker, `data/` and `downloads/` are kept next to the `ytdm` binary, wherever you start it from. If the directory you start it in already has ytdm's `data/`, that one is used. To keep downloads somewhere else, set `download_dir` in the config. In Docker the paths are `/app/data` and `/app/downloads`.
 
 ```bash
 # Quick start script

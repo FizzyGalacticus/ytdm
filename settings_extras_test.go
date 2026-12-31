@@ -142,3 +142,23 @@ func TestTrackedDownloadAndOptionsForVideoRequest(t *testing.T) {
 		t.Fatal("downloadOptionsFor didn't wire up progress reporting")
 	}
 }
+
+func TestDefaultDownloadDir(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	for env, want := range map[string]string{"": "downloads", "/app/downloads": "/app/downloads"} {
+		t.Setenv(envDefaultDownloadDir, env)
+		cfg, err := LoadConfig(path)
+		if err != nil || cfg.DownloadDir != want || DefaultConfig().DownloadDir != want {
+			t.Errorf("with %q: %+v, %v", env, cfg, err)
+		}
+	}
+	if err := os.WriteFile(path, []byte(`{"download_dir":"/mnt/videos"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, err := LoadConfig(path); err != nil || cfg.DownloadDir != "/mnt/videos" {
+		t.Errorf("a configured folder must win: %+v, %v", cfg, err)
+	}
+}

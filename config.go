@@ -60,13 +60,24 @@ type Config struct {
 	ImportFiles            bool                `json:"import_files"` // import video files found in channel folders
 }
 
+// envDefaultDownloadDir is set by the Docker image, whose downloads volume is /app/downloads.
+const envDefaultDownloadDir = "YTDM_DEFAULT_DOWNLOAD_DIR"
+
+// defaultDownloadDir is used when the config doesn't set download_dir.
+func defaultDownloadDir() string {
+	if dir := strings.TrimSpace(os.Getenv(envDefaultDownloadDir)); dir != "" {
+		return dir
+	}
+	return "downloads"
+}
+
 // DefaultConfig returns a Config with default values
 func DefaultConfig() *Config {
 	return &Config{
 		CheckInterval:      "5m0s",
 		RetentionDays:      7,
 		DisablePruning:     false,
-		DownloadDir:        "downloads",
+		DownloadDir:        defaultDownloadDir(),
 		FileNamePattern:    "%(upload_date>%Y-%m-%d)s %(title)s-%(id)s.%(ext)s",
 		APIPort:            8080,
 		MaxConcurrent:      3,
@@ -150,7 +161,7 @@ func applyConfigDefaults(c *Config) {
 		c.CheckInterval = "5m0s"
 	}
 	if c.DownloadDir == "" {
-		c.DownloadDir = "downloads"
+		c.DownloadDir = defaultDownloadDir()
 	}
 	if c.YtDlp.UpdateInterval == "" {
 		c.YtDlp.UpdateInterval = "24h0m0s"
