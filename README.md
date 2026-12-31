@@ -165,7 +165,7 @@ Videos you downloaded by other means can be handed over to ytdm. Put them direct
 
 A matched file is renamed to ytdm's naming along with its `.nfo`, subtitles, and images. Whatever is missing (`.nfo`, thumbnail, subtitles, `.info.json`) is added; files you already had are kept. From then on the video is managed like a download. **That includes retention, counted from the day of the import**: with a 7-day retention, an imported video is deleted a week later. Set the channel to keep videos indefinitely first if you don't want that, or lock individual videos in the channel's video list.
 
-Files without a certain match are listed under **Files to Import** on the Channels tab, where you can pick a suggestion, paste the video's address, leave the file alone, or delete it.
+Files without a certain match are looked at again every 6 hours, and right after you add a link to the channel or merge it with another. Until then they are listed under **Files to Import** on the Channels tab, where you can pick a suggestion, paste the video's address, leave the file alone, or delete it.
 
 If a file is another copy of a video ytdm already has, **the one of higher quality is kept and the other is deleted**, along with its companion files. When there's no real difference, ytdm's copy stays. This ignores the channel's quality setting: a 1080p file replaces a 480p download. If the copies differ in length by more than 5 seconds or can't be compared, both are kept and listed under **Possible Duplicates** for you to choose. If you keep both there, retention still removes them together when your file's name contains the video's ID.
 

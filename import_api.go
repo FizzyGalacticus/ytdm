@@ -33,10 +33,7 @@ func (api *APIServer) handleImportScan(w http.ResponseWriter, r *http.Request) {
 	importShared.mu.Lock()
 	clear(importShared.listings)
 	importShared.mu.Unlock()
-	select {
-	case importShared.wake <- struct{}{}:
-	default:
-	}
+	wakeImporter()
 	api.sendSuccess(w, map[string]string{"message": "Looking for files to import"})
 }
 

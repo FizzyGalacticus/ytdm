@@ -520,3 +520,36 @@ func TestCompareQuality(t *testing.T) {
 		}
 	}
 }
+
+func TestAddingALinkRechecksUndecidedFiles(t *testing.T) {
+	it := newImportTest(t)
+	if err := it.api.storage.RemoveChannelLink("UCboth", sitePatreon); err != nil {
+		t.Fatal(err)
+	}
+	it.addVideo("Secret Workshop Tour Uncut [1001].mp4", 700, "")
+	it.addVideo("Birthday party.mp4", 50, "")
+	if left := it.scan(); len(left) != 2 || len(it.downloaded()) != 0 {
+		t.Fatalf("without the link: %+v", left)
+	}
+	if code, body := it.decide("Birthday party.mp4", "ignore", ""); code != http.StatusOK {
+		t.Fatal(body)
+	}
+
+	it.write(filepath.Join(it.bin, "info-both"), `{"id":"77","title":"Both","channel_id":"77","extractor":"patreon:campaign","webpage_url":"https://www.patreon.com/both","entries":[]}`, 0644)
+	rec := httptest.NewRecorder()
+	it.api.handleChannelLinks(rec, httptest.NewRequest(http.MethodPost, "/api/channels/UCboth/links", strings.NewReader(`{"url":"https://www.patreon.com/both"}`)), "UCboth", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("adding the link: %d %s", rec.Code, rec.Body.String())
+	}
+	select {
+	case <-importShared.wake:
+	default:
+		t.Error("the importer wasn't woken")
+	}
+	if left := it.scan(); len(left) != 1 || left[0].Status != "ignored" {
+		t.Errorf("left = %+v", left)
+	}
+	if _, ok := it.downloaded()["patreon-1001"]; !ok {
+		t.Errorf("downloaded = %+v", it.downloaded())
+	}
+}

@@ -72,6 +72,9 @@ func (api *APIServer) handleMergeChannel(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	logScopef("channel", merged.ID, merged.Name, "Merged channel %s (%s) into this one", from.Name, from.ID)
+	for _, link := range merged.Links {
+		recheckImports(link.ID)
+	}
 	// Comparing may look up lengths online, so it doesn't hold up the answer.
 	go matchExistingDuplicates(merged, api.storage, downloader)
 	api.sendSuccess(w, merged)

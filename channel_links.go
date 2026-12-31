@@ -158,6 +158,7 @@ func (api *APIServer) handleChannelLinks(w http.ResponseWriter, r *http.Request,
 		if err := api.storage.SetChannelThumbnailIfEmpty(ch.ID, link.ThumbnailURL); err != nil {
 			log.Printf("Failed to set channel thumbnail: %v", err)
 		}
+		recheckImports(link.ID)
 		logScopef("channel", ch.ID, ch.Name, "%s link added via API: %s", siteLabel(link.Source), link.URL)
 	case r.Method == http.MethodDelete && source != "":
 		if err := api.storage.RemoveChannelLink(ch.ID, source); err != nil {

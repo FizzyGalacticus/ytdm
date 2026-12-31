@@ -66,7 +66,32 @@ var importShared = struct {
 	wake     chan struct{}
 	mu       sync.Mutex
 	listings map[string]*importListing // by channelWorkerKey
-}{wake: make(chan struct{}, 1), listings: map[string]*importListing{}}
+	linked   map[string]time.Time      // when a link was added to a channel, by link ID
+}{wake: make(chan struct{}, 1), listings: map[string]*importListing{}, linked: map[string]time.Time{}}
+
+// recheckImports has a channel's undecided files looked at again now that a new link gives
+// them more videos to match.
+func recheckImports(linkID string) {
+	importShared.mu.Lock()
+	importShared.linked[linkID] = time.Now()
+	importShared.mu.Unlock()
+	wakeImporter()
+}
+
+func wakeImporter() {
+	select {
+	case importShared.wake <- struct{}{}:
+	default:
+	}
+}
+
+// linkedSince reports whether the channel got a link after a file was checked. The check's
+// time is when its scan began, so this also covers a scan that was running at the time.
+func linkedSince(ch storage.Channel, checked time.Time) bool {
+	importShared.mu.Lock()
+	defer importShared.mu.Unlock()
+	return slices.ContainsFunc(ch.Links, func(link storage.ChannelLink) bool { return importShared.linked[link.ID].After(checked) })
+}
 
 type importer struct {
 	store      *storage.Storage
@@ -163,7 +188,7 @@ func (im importer) scanChannel(ctx context.Context, ch storage.Channel, saved []
 			continue
 		}
 		if f, ok := previous[name]; ok && f.Size == info.Size() && f.ModTime.Equal(info.ModTime().UTC().Truncate(time.Second)) &&
-			(f.Status == "ignored" || now.Sub(f.CheckedAt) < importRetryAfter) {
+			(f.Status == "ignored" || (now.Sub(f.CheckedAt) < importRetryAfter && !linkedSince(ch, f.CheckedAt))) {
 			continue
 		}
 		done, err := im.importAutomatically(ch, name, now)
