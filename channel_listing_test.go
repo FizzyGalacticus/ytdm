@@ -373,12 +373,12 @@ func TestCookieRetryStillHappensWithoutOutput(t *testing.T) {
 
 func TestChannelListingURL(t *testing.T) {
 	cases := []struct {
-		ch   storage.Channel
+		ch   storage.ChannelLink
 		want string
 	}{
-		{storage.Channel{ID: "UCabc", URL: "https://www.youtube.com/@abc/videos"}, "https://www.youtube.com/channel/UCabc"},
-		{storage.Channel{ID: "legacy", URL: "https://www.youtube.com/channel/UCdef/videos"}, "https://www.youtube.com/channel/UCdef"},
-		{storage.Channel{ID: "@handle", URL: "https://www.youtube.com/@handle"}, "https://www.youtube.com/@handle"},
+		{storage.ChannelLink{ID: "UCabc", URL: "https://www.youtube.com/@abc/videos"}, "https://www.youtube.com/channel/UCabc"},
+		{storage.ChannelLink{ID: "legacy", URL: "https://www.youtube.com/channel/UCdef/videos"}, "https://www.youtube.com/channel/UCdef"},
+		{storage.ChannelLink{ID: "@handle", URL: "https://www.youtube.com/@handle"}, "https://www.youtube.com/@handle"},
 	}
 	for _, tc := range cases {
 		if got := channelListingURL(tc.ch); got != tc.want {

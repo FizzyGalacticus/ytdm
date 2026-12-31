@@ -18,6 +18,7 @@ const els = {
     discoverStatus: document.getElementById('discoverStatus'),
     discoverResults: document.getElementById('discoverResults'),
     enabled: document.getElementById('enabled'),
+    syncPatreon: document.getElementById('syncPatreon'),
     showYouTubeButton: document.getElementById('showYouTubeButton'),
     intervalMinutes: document.getElementById('intervalMinutes'),
     saveBtn: document.getElementById('saveBtn'),
@@ -28,6 +29,7 @@ const els = {
 // Read on load because permissions.request has to be the first thing a click handler calls
 // (Firefox drops the user-gesture after any await), so there's no time to check it then.
 let hasYouTubeAccess = true;
+let hasPatreonAccess = false;
 let discoveryAbort = null;
 
 const showLastSync = (lastSync) => {
@@ -45,11 +47,26 @@ const save = async () => {
         return;
     }
 
-    const granted = await ext.permissions.request({
-        origins: hasYouTubeAccess ? [serverOriginPattern(serverUrl)] : [serverOriginPattern(serverUrl), ...YOUTUBE_ORIGINS],
-    });
+    const syncPatreon = els.syncPatreon.checked;
+    const needsPatreonAccess = syncPatreon && !hasPatreonAccess;
+    let granted;
+    try {
+        granted = await ext.permissions.request({
+            origins: [
+                serverOriginPattern(serverUrl),
+                ...(hasYouTubeAccess ? [] : YOUTUBE_ORIGINS),
+                ...(needsPatreonAccess ? PATREON_ORIGINS : []),
+            ],
+        });
+    } catch (err) {
+        console.error('ytdm cookie sync: could not ask for access', err);
+        els.saveStatus.textContent = `Not saved: ${err.message}`;
+        return;
+    }
     if (!granted) {
-        els.saveStatus.textContent = `Access to ${serverUrl} is needed to push cookies to it`;
+        els.saveStatus.textContent = needsPatreonAccess
+            ? `Access to ${serverUrl} and patreon.com is needed to sync Patreon cookies`
+            : `Access to ${serverUrl} is needed to push cookies to it`;
         return;
     }
 
@@ -60,10 +77,17 @@ const save = async () => {
         : Math.max(interval, MIN_INTERVAL_MINUTES);
 
     hasYouTubeAccess = true;
+    hasPatreonAccess ||= syncPatreon;
     els.youtubeAccess.hidden = true;
     els.serverUrl.value = serverUrl;
     els.intervalMinutes.value = intervalMinutes;
-    await ext.storage.local.set({ serverUrl, enabled: els.enabled.checked, intervalMinutes, showYouTubeButton: els.showYouTubeButton.checked });
+    await ext.storage.local.set({
+        serverUrl,
+        enabled: els.enabled.checked,
+        intervalMinutes,
+        syncPatreon,
+        showYouTubeButton: els.showYouTubeButton.checked,
+    });
 
     els.saveStatus.textContent = 'Saved, syncing…';
     const lastSync = await syncCookies({ force: true });
@@ -159,16 +183,19 @@ const discover = async () => {
 };
 
 const init = async () => {
-    const [settings, { lastSync }, youTubeAccess] = await Promise.all([
+    const [settings, { lastSync }, youTubeAccess, patreonAccess] = await Promise.all([
         getSettings(),
         ext.storage.local.get('lastSync'),
         ext.permissions.contains({ origins: YOUTUBE_ORIGINS }),
+        ext.permissions.contains({ origins: PATREON_ORIGINS }),
     ]);
 
     hasYouTubeAccess = youTubeAccess;
+    hasPatreonAccess = patreonAccess;
     els.youtubeAccess.hidden = youTubeAccess;
     els.serverUrl.value = settings.serverUrl;
     els.enabled.checked = settings.enabled;
+    els.syncPatreon.checked = settings.syncPatreon;
     els.showYouTubeButton.checked = settings.showYouTubeButton;
     els.intervalMinutes.value = settings.intervalMinutes;
     showLastSync(lastSync);

@@ -4,7 +4,7 @@ import (
 	"time"
 )
 
-// HasChannel returns true if a channel with the given canonical YouTube ID exists.
+// HasChannel returns true if a channel with the given link ID exists.
 func (s *Storage) HasChannel(id string) bool {
 	_, ok, err := resolveChannelPK(s.db, id)
 	return err == nil && ok
@@ -65,22 +65,21 @@ func (s *Storage) RemoveChannel(id string) error {
 	return nil
 }
 
-// UpdateChannelLastChecked updates the last checked time for a channel.
+// UpdateChannelLastChecked updates the last checked time for a channel link.
 func (s *Storage) UpdateChannelLastChecked(id string, t time.Time) error {
-	_, err := s.db.Exec(`UPDATE channels SET last_checked = ?
-		WHERE id = (SELECT channel_id FROM channel_sources WHERE source_id = ? AND source_channel_id = ?)`,
-		timeToNull(t), sourceYouTube, id)
+	_, err := s.db.Exec(`UPDATE channel_sources SET last_checked = ?
+		WHERE source_id = ? AND source_channel_id = ?`,
+		timeToNull(t), sourceIDFor(id), id)
 	return err
 }
 
-// MarkChannelBacklogScanComplete records that channelID has successfully fetched feed
+// MarkChannelBacklogScanComplete records that a channel link has successfully fetched feed
 // data at least once, so future scans use the bounded retention window instead of the
 // wide cutoff-based backlog window. Only call this after a scan actually succeeds.
 func (s *Storage) MarkChannelBacklogScanComplete(channelID string) error {
-	_, err := s.db.Exec(`UPDATE channels SET backlog_scan_complete = 1
-		WHERE id = (SELECT channel_id FROM channel_sources WHERE source_id = ? AND source_channel_id = ?)
-		AND backlog_scan_complete = 0`,
-		sourceYouTube, channelID)
+	_, err := s.db.Exec(`UPDATE channel_sources SET backlog_scan_complete = 1
+		WHERE source_id = ? AND source_channel_id = ? AND backlog_scan_complete = 0`,
+		sourceIDFor(channelID), channelID)
 	return err
 }
 
@@ -92,7 +91,7 @@ func (s *Storage) UpdateChannel(id string, retentionDays int, disablePruning boo
 		video_format = ?, download_shorts = ?, skip_auto_download = ?
 		WHERE id = (SELECT channel_id FROM channel_sources WHERE source_id = ? AND source_channel_id = ?)`,
 		retentionDays, disablePruning, timeToNull(cutoffDate), videoQuality, videoFormat,
-		downloadShorts, skipAutoDownload, sourceYouTube, id)
+		downloadShorts, skipAutoDownload, sourceIDFor(id), id)
 	return err
 }
 
@@ -124,7 +123,7 @@ func (s *Storage) UpsertFeedVideo(channelID string, video FeedVideo) error {
 		if _, err := insertChannelVideo(tx, channelPK, importVideoRow{
 			sourceVideoID: video.ID, title: video.Title, publishDate: video.PublishedAt,
 			status: "pending", addedAt: video.AddedAt, isShort: video.IsShort,
-			manualDownloadOnly: video.ManualDownloadOnly, url: video.URL,
+			manualDownloadOnly: video.ManualDownloadOnly, url: video.URL, duration: video.Duration,
 		}); err != nil {
 			return err
 		}
@@ -133,16 +132,17 @@ func (s *Storage) UpsertFeedVideo(channelID string, video FeedVideo) error {
 
 	res, err := tx.Exec(`UPDATE videos SET
 		title = ?, publish_date = ?, added_at = ?, is_short = ?,
-		manual_download_only = CASE WHEN ? <> 0 THEN 1 ELSE manual_download_only END
+		manual_download_only = CASE WHEN ? <> 0 THEN 1 ELSE manual_download_only END,
+		duration = CASE WHEN ? > 0 THEN ? ELSE duration END
 		WHERE id = ? AND status = 'pending'`,
 		video.Title, timeToNull(video.PublishedAt), timeToNull(video.AddedAt), video.IsShort,
-		video.ManualDownloadOnly, existingPK)
+		video.ManualDownloadOnly, video.Duration, video.Duration, existingPK)
 	if err != nil {
 		return err
 	}
 	if rows, err := res.RowsAffected(); err == nil && rows > 0 {
 		if _, err := tx.Exec(`UPDATE video_sources SET url = ? WHERE video_id = ? AND source_id = ?`,
-			nullableURL(video.URL), existingPK, sourceYouTube); err != nil {
+			nullableURL(video.URL), existingPK, sourceIDFor(video.ID)); err != nil {
 			return err
 		}
 	}
@@ -165,7 +165,7 @@ func (s *Storage) MarkFeedVideoManualOnly(channelID, videoID string) error {
 			SELECT channel_id FROM channel_sources WHERE source_id = ? AND source_channel_id = ?
 		))
 		AND manual_download_only = 0`,
-		sourceYouTube, videoID, sourceYouTube, channelID)
+		sourceIDFor(videoID), videoID, sourceIDFor(channelID), channelID)
 	return err
 }
 
@@ -177,19 +177,26 @@ func (s *Storage) RemoveFeedVideo(channelID, videoID string) error {
 		SELECT video_id FROM channel_videos WHERE channel_id = (
 			SELECT channel_id FROM channel_sources WHERE source_id = ? AND source_channel_id = ?
 		)
-	)`, sourceYouTube, videoID, sourceYouTube, channelID)
+	)`, sourceIDFor(videoID), videoID, sourceIDFor(channelID), channelID)
 	return err
 }
 
-// PruneFeedVideos removes pending video entries published before the given cutoff time.
+// PruneFeedVideos removes a channel link's pending video entries published before the given
+// cutoff time. Other links' entries are left alone: their first scan may use a wider window.
 // This is a hard delete with no memory kept -- matching the original behavior, a video
 // dropped here can legitimately resurface later (e.g. if retention widens).
 func (s *Storage) PruneFeedVideos(channelID string, cutoff time.Time) error {
+	// A video from a site the channel has no link for (a YouTube video embedded in a Patreon
+	// post) goes with whichever link is being checked.
+	source := sourceIDFor(channelID)
 	_, err := s.db.Exec(`DELETE FROM videos WHERE status = 'pending' AND publish_date < ?
-		AND id IN (SELECT video_id FROM channel_videos WHERE channel_id = (
-			SELECT channel_id FROM channel_sources WHERE source_id = ? AND source_channel_id = ?
-		))`,
-		timeToNull(cutoff), sourceYouTube, channelID)
+		AND id IN (SELECT cv.video_id FROM channel_videos cv
+			JOIN channel_sources own ON own.channel_id = cv.channel_id
+			WHERE own.source_id = ? AND own.source_channel_id = ?)
+		AND (primary_source_id = ? OR NOT EXISTS (
+			SELECT 1 FROM channel_videos cv JOIN channel_sources cs ON cs.channel_id = cv.channel_id
+			WHERE cv.video_id = videos.id AND cs.source_id = videos.primary_source_id))`,
+		timeToNull(cutoff), source, channelID, source)
 	return err
 }
 
@@ -271,7 +278,7 @@ func (s *Storage) DismissAllFeedVideos(channelID string) (int64, error) {
 			SELECT video_id FROM channel_videos WHERE channel_id = (
 				SELECT channel_id FROM channel_sources WHERE source_id = ? AND source_channel_id = ?
 			)
-		)`, sourceYouTube, channelID)
+		)`, sourceIDFor(channelID), channelID)
 	if err != nil {
 		return 0, err
 	}
@@ -285,27 +292,27 @@ func (s *Storage) DismissAllFeedVideos(channelID string) (int64, error) {
 	return n, nil
 }
 
-// UpdateChannelID updates the cached canonical YouTube ID for a channel (used for
+// UpdateChannelID updates the cached canonical ID for a channel link (used for
 // migrations); the channel's own synthetic PK never changes.
 func (s *Storage) UpdateChannelID(oldID, newID string) error {
 	_, err := s.db.Exec(`UPDATE channel_sources SET source_channel_id = ?
-		WHERE source_id = ? AND source_channel_id = ?`, newID, sourceYouTube, oldID)
+		WHERE source_id = ? AND source_channel_id = ?`, newID, sourceIDFor(oldID), oldID)
 	return err
 }
 
-// SetChannelError sets the error message for a channel.
+// SetChannelError sets the error message for a channel link.
 func (s *Storage) SetChannelError(id string, errMsg string) error {
-	_, err := s.db.Exec(`UPDATE channels SET last_error = ?, last_error_time = ?
-		WHERE id = (SELECT channel_id FROM channel_sources WHERE source_id = ? AND source_channel_id = ?)`,
-		errMsg, timeToNull(time.Now()), sourceYouTube, id)
+	_, err := s.db.Exec(`UPDATE channel_sources SET last_error = ?, last_error_time = ?
+		WHERE source_id = ? AND source_channel_id = ?`,
+		errMsg, timeToNull(time.Now()), sourceIDFor(id), id)
 	return err
 }
 
-// ClearChannelError clears the error message for a channel.
+// ClearChannelError clears the error message for a channel link.
 func (s *Storage) ClearChannelError(id string) error {
-	_, err := s.db.Exec(`UPDATE channels SET last_error = '', last_error_time = NULL
-		WHERE id = (SELECT channel_id FROM channel_sources WHERE source_id = ? AND source_channel_id = ?)`,
-		sourceYouTube, id)
+	_, err := s.db.Exec(`UPDATE channel_sources SET last_error = '', last_error_time = NULL
+		WHERE source_id = ? AND source_channel_id = ?`,
+		sourceIDFor(id), id)
 	return err
 }
 
@@ -317,7 +324,7 @@ func (s *Storage) SetChannelThumbnailIfEmpty(id, url string) error {
 	_, err := s.db.Exec(`UPDATE channels SET thumbnail_url = ?
 		WHERE id = (SELECT channel_id FROM channel_sources WHERE source_id = ? AND source_channel_id = ?)
 		AND (thumbnail_url IS NULL OR thumbnail_url = '')`,
-		url, sourceYouTube, id)
+		url, sourceIDFor(id), id)
 	return err
 }
 
@@ -325,7 +332,7 @@ func (s *Storage) SetChannelThumbnailIfEmpty(id, url string) error {
 func (s *Storage) SetChannelNotificationsDisabled(id string, disabled bool) error {
 	_, err := s.db.Exec(`UPDATE channels SET disable_notifications = ?
 		WHERE id = (SELECT channel_id FROM channel_sources WHERE source_id = ? AND source_channel_id = ?)`,
-		disabled, sourceYouTube, id)
+		disabled, sourceIDFor(id), id)
 	return err
 }
 
@@ -336,7 +343,7 @@ func (s *Storage) ChannelNotificationsEnabled(id string) bool {
 	var disabled bool
 	err := s.db.QueryRow(`SELECT c.disable_notifications FROM channels c
 		JOIN channel_sources cs ON cs.channel_id = c.id
-		WHERE cs.source_id = ? AND cs.source_channel_id = ?`, sourceYouTube, id).Scan(&disabled)
+		WHERE cs.source_id = ? AND cs.source_channel_id = ?`, sourceIDFor(id), id).Scan(&disabled)
 	return err == nil && !disabled
 }
 
@@ -344,6 +351,6 @@ func (s *Storage) ChannelNotificationsEnabled(id string) bool {
 func (s *Storage) ChannelLinks(id string) (url, thumbnailURL string, ok bool) {
 	err := s.db.QueryRow(`SELECT cs.url, c.thumbnail_url FROM channels c
 		JOIN channel_sources cs ON cs.channel_id = c.id
-		WHERE cs.source_id = ? AND cs.source_channel_id = ?`, sourceYouTube, id).Scan(&url, &thumbnailURL)
+		WHERE cs.source_id = ? AND cs.source_channel_id = ?`, sourceIDFor(id), id).Scan(&url, &thumbnailURL)
 	return url, thumbnailURL, err == nil
 }

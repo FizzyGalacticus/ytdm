@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 
-const { SIGNED_IN_COOKIES, loadScripts } = require('./harness');
+const { PATREON_COOKIES, SIGNED_IN_COOKIES, loadScripts, okResponse } = require('./harness');
 
 const loadCommon = (options) => loadScripts(['common.js'], options);
 
@@ -153,7 +153,7 @@ test('SOURCE names the browser', () => {
     assert.equal(loadCommon({ userAgent: 'Mozilla/5.0 Chrome/130.0' }).run('SOURCE'), 'Chrome extension');
 });
 
-test('getYouTubeCookies retries with firstPartyDomain under first-party isolation', async () => {
+test('getSiteCookies retries with firstPartyDomain under first-party isolation', async () => {
     const queries = [];
     const { run } = loadCommon({
         getAllImpl: async (query) => {
@@ -166,20 +166,20 @@ test('getYouTubeCookies retries with firstPartyDomain under first-party isolatio
         },
     });
 
-    assert.equal((await run('getYouTubeCookies')()).length, 2);
+    assert.equal((await run('getSiteCookies')('youtube.com')).length, 2);
     assert.equal(queries.length, 2);
     assert.equal(queries[0].domain, 'youtube.com');
     assert.equal(queries[1].firstPartyDomain, null);
 });
 
-test('getYouTubeCookies rethrows unrelated errors', async () => {
+test('getSiteCookies rethrows unrelated errors', async () => {
     const { run } = loadCommon({
         getAllImpl: async () => {
             throw new Error('cookie store exploded');
         },
     });
 
-    await assert.rejects(run('getYouTubeCookies')(), /cookie store exploded/);
+    await assert.rejects(run('getSiteCookies')('youtube.com'), /cookie store exploded/);
 });
 
 test('syncCookies records cookie read failures', async () => {
@@ -236,7 +236,7 @@ test('describeSync summarizes the last sync', () => {
 test('getSettings fills in defaults', async () => {
     const { run } = loadCommon({ storage: { serverUrl: 'http://nas.local:8080' } });
 
-    assert.deepEqual({ ...(await run('getSettings')()) }, { serverUrl: 'http://nas.local:8080', intervalMinutes: 30, enabled: true, showYouTubeButton: true });
+    assert.deepEqual({ ...(await run('getSettings')()) }, { serverUrl: 'http://nas.local:8080', intervalMinutes: 30, enabled: true, syncPatreon: false, showYouTubeButton: true });
 });
 
 const addVideoJson = (status, body) => () => ({ ok: status < 400, status, json: async () => body });
@@ -321,4 +321,55 @@ test('videoIdFromUrl understands watch, Shorts, youtu.be, and relative links', (
     ]) {
         assert.equal(videoIdFromUrl(url), expected, url);
     }
+});
+
+const siteCookies = async ({ domain }) => (domain === 'patreon.com' ? PATREON_COOKIES : SIGNED_IN_COOKIES);
+const patreonServerFetch = (url) => (url.endsWith('/api/ping')
+    ? { ok: true, status: 200, json: async () => ({ success: true, data: { app: 'ytdm', cookie_sites: ['youtube', 'patreon'] } }) }
+    : okResponse());
+const pushes = (calls) => calls.fetch.filter(({ url }) => url.endsWith('/api/cookies'));
+
+test('Patreon cookies are pushed separately, and only when enabled', async () => {
+    const options = () => ({ hasPatreonAccess: true, getAllImpl: siteCookies, fetchImpl: patreonServerFetch });
+    const off = loadCommon({ ...options(), storage: { serverUrl: 'http://nas.local:8080' } });
+    await off.run('syncCookies')();
+    assert.equal(pushes(off.calls).length, 1);
+
+    const on = loadCommon({ ...options(), storage: { serverUrl: 'http://nas.local:8080', syncPatreon: true } });
+    const lastSync = await on.run('syncCookies')();
+    assert.equal(lastSync.ok, true);
+    assert.match(lastSync.message, /^YouTube: Pushed 2 cookies .+ · Patreon: Pushed 1 cookies /);
+    const [youtube, patreon] = pushes(on.calls).map(({ body }) => body.cookie_text);
+    assert.ok(youtube.includes('sid-value') && !youtube.includes('patreon.com'));
+    assert.ok(patreon.includes('patreon-session') && !patreon.includes('youtube.com'));
+
+    await on.run('syncCookies')();
+    assert.equal(pushes(on.calls).length, 2);
+});
+
+test('Patreon cookies are not pushed to a server that would mix them up with YouTube', async () => {
+    const { run, calls } = loadCommon({
+        storage: { serverUrl: 'http://nas.local:8080', syncPatreon: true },
+        hasPatreonAccess: true,
+        getAllImpl: siteCookies,
+    });
+    const lastSync = await run('syncCookies')();
+
+    assert.equal(lastSync.ok, false);
+    assert.match(lastSync.message, /YouTube: Pushed .+ · Patreon: This ytdm server is too old/);
+    assert.equal(pushes(calls).length, 1);
+});
+
+test('a Patreon problem does not stop the YouTube push', async () => {
+    const signedOut = loadCommon({
+        storage: { serverUrl: 'http://nas.local:8080', syncPatreon: true },
+        hasPatreonAccess: true,
+        getAllImpl: async ({ domain }) => (domain === 'patreon.com' ? [] : SIGNED_IN_COOKIES),
+        fetchImpl: patreonServerFetch,
+    });
+    assert.match((await signedOut.run('syncCookies')()).message, /Patreon: Not signed in to Patreon/);
+    assert.equal(pushes(signedOut.calls).length, 1);
+
+    const noAccess = loadCommon({ storage: { serverUrl: 'http://nas.local:8080', syncPatreon: true }, getAllImpl: siteCookies });
+    assert.match((await noAccess.run('syncCookies')()).message, /Patreon: Access to patreon.com hasn't been granted/);
 });

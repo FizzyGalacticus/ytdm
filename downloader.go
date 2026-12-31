@@ -59,6 +59,7 @@ type VideoInfo struct {
 	Duration    int       `json:"duration"`    // video duration in seconds, populated from yt-dlp JSON
 	PublishTime time.Time `json:"-"`
 	IsShort     bool      `json:"-"`
+	PostID      string    `json:"-"` // the Patreon post a YouTube video was embedded in
 }
 
 // Downloader handles yt-dlp operations
@@ -77,6 +78,7 @@ type DownloadResult struct {
 	VideoTitle  string
 	ChannelIcon string // channel_thumbnail URL from info.json, if available
 	// Filled after a successful download, for notifications.
+	Duration      int    // seconds, 0 when unknown
 	ThumbnailURL  string // remote thumbnail URL from info.json
 	ThumbnailPath string // local thumbnail file written next to the video
 	ChannelURL    string
@@ -128,34 +130,14 @@ func (d *Downloader) buildBaseOptions() []string {
 	return options
 }
 
-// buildYtDlpCommand creates a yt-dlp command with cookies injected (if configured).
-// All config fields are read under the config's RLock.
-func (d *Downloader) buildYtDlpCommand(args ...string) *exec.Cmd {
-	cmdArgs := append(d.buildBaseOptions(), args...)
-
-	d.config.RLock()
-	path := d.config.YtDlp.Path
-	cookiesBrowser := d.config.YtDlp.CookiesBrowser
-	cookiesFile := d.config.YtDlp.CookiesFile
-	d.config.RUnlock()
-
-	if cookiesBrowser != "" {
-		cmdArgs = append([]string{"--cookies-from-browser", cookiesBrowser}, cmdArgs...)
-	} else if cookiesFile != "" {
-		cmdArgs = append([]string{"--cookies", cookiesFile}, cmdArgs...)
-	}
-
-	return exec.Command(path, cmdArgs...)
-}
-
 // buildYtDlpCommandNoCookies creates a yt-dlp command without any cookie arguments.
 func (d *Downloader) buildYtDlpCommandNoCookies(args ...string) *exec.Cmd {
-	cmdArgs := append(d.buildBaseOptions(), args...)
-
 	d.config.RLock()
 	path := d.config.YtDlp.Path
 	d.config.RUnlock()
 
+	cmdArgs := append(d.buildBaseOptions(), jsRuntimeArgs(path)...)
+	cmdArgs = append(cmdArgs, args...)
 	return exec.Command(path, cmdArgs...)
 }
 
@@ -187,36 +169,34 @@ func isAuthError(stderr string) bool {
 // with an auth-related error and cookies are configured, it retries automatically
 // with cookies. A failed run that still produced output is a partial success (e.g. a
 // listing where some videos are members-only) and is not retried: re-running the whole
-// command with cookies doubles the cost and rarely unlocks the failed items. Returns
-// stdout, stderr, and the exec error from the final attempt.
+// command with cookies doubles the cost and rarely unlocks the failed items. Sites that
+// need cookies from the start (see cookiesFirst) run once, with them. args must end with
+// the URL. Returns stdout, stderr, and the exec error from the final attempt.
 func (d *Downloader) runYtDlpWithCookieRetry(args []string) (stdout bytes.Buffer, stderr bytes.Buffer, err error) {
-	cmd := d.buildYtDlpCommandNoCookies(args...)
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	targetURL := args[len(args)-1]
+	site := siteForURL(targetURL)
 
-	err = cmd.Run()
-	if err == nil {
-		return
+	if !d.cookiesFirst(site) {
+		cmd := d.buildYtDlpCommandNoCookies(args...)
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err = cmd.Run()
+		if err == nil || !d.hasCookiesFor(site) || stdout.Len() > 0 || !isAuthError(stderr.String()) {
+			return
+		}
+
+		log.Printf("Auth-related error detected, retrying with cookies...")
+		stdout.Reset()
+		stderr.Reset()
 	}
 
-	d.config.RLock()
-	hasCookies := d.config.YtDlp.CookiesBrowser != "" || d.config.YtDlp.CookiesFile != ""
-	d.config.RUnlock()
-
-	if !hasCookies || stdout.Len() > 0 || !isAuthError(stderr.String()) {
-		return
-	}
-
-	log.Printf("Auth-related error detected, retrying with cookies...")
-	stdout.Reset()
-	stderr.Reset()
-
-	cmd = d.buildYtDlpCommand(args...)
+	cmd, done := d.ytDlpCommandWithCookies(args...)
+	defer done()
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	err = cmd.Run()
 	if err != nil && stdout.Len() == 0 {
-		notifyIfCookieProblem(d.config, stderr.String())
+		notifyIfCookieProblem(d.config, stderr.String(), targetURL)
 	}
 	return
 }
@@ -548,6 +528,11 @@ func (d *Downloader) buildFormatString(quality, format string) string {
 	}
 
 	general := "bestvideo" + height + "+bestaudio/best"
+	if height != "" {
+		// Patreon's own videos only come with picture and sound combined, which bestvideo
+		// doesn't match. The last resort is for videos with nothing this small.
+		general = "bestvideo" + height + "+bestaudio/best" + height + "/best"
+	}
 	if !strings.EqualFold(format, "mp4") {
 		return general
 	}
@@ -632,6 +617,10 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 	videoID := strings.TrimSpace(expectedVideoID)
 	result.VideoID = videoID
 
+	// yt-dlp's own ID for a Patreon video is a bare number, or another site's ID for an
+	// embed, so ytdm's goes into the file name and output instead.
+	fromPatreon := storage.SourceForID(videoID) == sitePatreon
+
 	beforeCount := -1
 	if videoID != "" {
 		beforeCount = d.countVideoFiles(channelDir, videoID)
@@ -648,14 +637,28 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 		matchFilter += " & webpage_url!*=/shorts/"
 	}
 	if enforceMinDuration {
-		matchFilter += " & duration>=120"
+		if fromPatreon {
+			matchFilter += " & duration>=?120" // uploaded files may not say how long they are
+		} else {
+			matchFilter += " & duration>=120"
+		}
+	}
+
+	outputPattern := d.config.FileNamePattern
+	printedIDField := "%(id)s"
+	if fromPatreon {
+		outputPattern = outputPatternForID(outputPattern, videoID)
+		printedIDField = videoID
 	}
 
 	// Build yt-dlp command for download
 	cmdArgs := []string{
-		"-o", filepath.Join(channelDir, d.config.FileNamePattern),
+		"-o", filepath.Join(channelDir, outputPattern),
 		"--no-playlist",
 		"-f", formatStr,
+	}
+	if fromPatreon {
+		cmdArgs = append(cmdArgs, "--playlist-items", strconv.Itoa(max(patreonItem(videoID), 1)))
 	}
 
 	// --merge-output-format controls the container when muxing separate streams.
@@ -690,7 +693,7 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 	// Subtitles and SponsorBlock chapters are extras: when one of them is what made
 	// yt-dlp fail, the download is retried without it rather than lost.
 	withSubs := len(subsArgs) > 0
-	withSponsorBlock := true
+	withSponsorBlock := !fromPatreon // SponsorBlock only covers YouTube
 	argsFor := func() []string {
 		args := append([]string{}, cmdArgs...)
 		if withSubs {
@@ -699,10 +702,13 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 		if withSponsorBlock {
 			args = append(args, "--sponsorblock-mark", sponsorBlockMarkCategories)
 		}
-		return append(args, "--print", "after_move:%(id)s\t%(title)s", videoURL)
+		return append(args, "--print", "after_move:"+printedIDField+"\t%(title)s", videoURL)
 	}
 
-	// Try without cookies first; on auth errors retry with cookies if configured
+	// Try without cookies first (unless the site needs them from the start); on auth
+	// errors retry with cookies if configured
+	site := siteForURL(videoURL)
+	hasCookies := d.hasCookiesFor(site)
 	var runErr error
 	var stdout bytes.Buffer
 	var stderr bytes.Buffer
@@ -713,7 +719,9 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 		usedCookies = withCookies
 		var cmd *exec.Cmd
 		if withCookies {
-			cmd = d.buildYtDlpCommand(argsFor()...)
+			var done func()
+			cmd, done = d.ytDlpCommandWithCookies(argsFor()...)
+			defer done()
 		} else {
 			cmd = d.buildYtDlpCommandNoCookies(argsFor()...)
 		}
@@ -740,15 +748,11 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 		runErr = cmd.Run()
 	}
 
-	tryDownload(false)
+	tryDownload(d.cookiesFirst(site))
 	if runErr != nil {
 		errOutput := strings.TrimSpace(stderr.String())
 
-		d.config.RLock()
-		hasCookies := d.config.YtDlp.CookiesBrowser != "" || d.config.YtDlp.CookiesFile != ""
-		d.config.RUnlock()
-
-		if hasCookies && isAuthError(errOutput) {
+		if hasCookies && !usedCookies && isAuthError(errOutput) {
 			log.Printf("Auth error on download, retrying with cookies...")
 			tryDownload(true)
 			errOutput = strings.TrimSpace(stderr.String())
@@ -784,7 +788,7 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 				}
 				return result, nil
 			}
-			notifyIfCookieProblem(d.config, errOutput)
+			notifyIfCookieProblem(d.config, errOutput, videoURL)
 			return result, fmt.Errorf("yt-dlp download failed: %v, stderr: %s", runErr, errOutput)
 		}
 	}
@@ -797,7 +801,7 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 		}
 	}
 	if printedTitle != "" {
-		result.VideoTitle = printedTitle
+		result.VideoTitle = patreonTitle(printedTitle, videoID)
 	}
 
 	if videoID != "" {
@@ -842,6 +846,7 @@ func (d *Downloader) DownloadVideoWithOptions(videoURL, expectedVideoID, channel
 		} else {
 			result.ChannelIcon = metadata.ChannelIcon
 			result.ThumbnailURL = metadata.Thumbnail
+			result.Duration = metadata.Duration
 			result.ChannelURL = metadata.ChannelURL
 			if withSponsorBlock {
 				// yt-dlp adds the SponsorBlock chapters to the file after writing the
@@ -908,11 +913,7 @@ func (d *Downloader) loadMetadataFromInfoJSON(channelDir, videoID string) (*Vide
 		return nil, fmt.Errorf("empty video id")
 	}
 
-	pattern := filepath.Join(channelDir, "*"+videoID+"*.info.json")
-	files, err := filepath.Glob(pattern)
-	if err != nil {
-		return nil, fmt.Errorf("failed to search info json: %v", err)
-	}
+	files := videoFilesWithSuffix(channelDir, videoID, ".info.json")
 	if len(files) == 0 {
 		return nil, fmt.Errorf("no info json file found for %s", videoID)
 	}
@@ -962,6 +963,14 @@ func (d *Downloader) loadMetadataFromInfoJSON(channelDir, videoID string) (*Vide
 	}
 	if metadata.Title == "" {
 		metadata.Title = videoID
+	}
+	if n := patreonItem(videoID); n > 0 {
+		// A post's videos share its title and time; a second apart keeps their episode
+		// numbers distinct.
+		metadata.Title = patreonTitle(metadata.Title, videoID)
+		if !metadata.Timestamp.IsZero() {
+			metadata.Timestamp = metadata.Timestamp.Add(time.Duration(n-1) * time.Second)
+		}
 	}
 	if metadata.Uploader == "" {
 		metadata.Uploader = "unknown"
@@ -1019,7 +1028,7 @@ func (d *Downloader) countVideoFiles(channelDir, videoID string) int {
 			continue
 		}
 		name := entry.Name()
-		if strings.Contains(name, videoID) && !isSidecarFile(name) {
+		if storage.FileNameHasVideoID(name, videoID) && !isSidecarFile(name) {
 			count++
 		}
 	}
@@ -1039,24 +1048,48 @@ func isSidecarFile(name string) bool {
 	return false
 }
 
+// videoFilesWithSuffix returns the paths of a video's files with the given name ending, in
+// name order.
+func videoFilesWithSuffix(channelDir, videoID, suffix string) []string {
+	var paths []string
+	for name := range listFileNames(channelDir) {
+		if strings.HasSuffix(name, suffix) && storage.FileNameHasVideoID(name, videoID) {
+			paths = append(paths, filepath.Join(channelDir, name))
+		}
+	}
+	sort.Strings(paths)
+	return paths
+}
+
 // findVideoFileForID returns the path of videoID's media file in channelDir, preferring
 // an episode-style name when an older copy with a legacy name also exists.
 func findVideoFileForID(channelDir, videoID string) string {
-	var legacy []string
+	var names []string
 	for name := range listFileNames(channelDir) {
-		if !strings.Contains(name, videoID) || isSidecarFile(name) || strings.HasSuffix(name, ".part") {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if name := mainVideoFile(names, videoID); name != "" {
+		return filepath.Join(channelDir, name)
+	}
+	return ""
+}
+
+// mainVideoFile picks a video's media file from sorted names, or returns "".
+func mainVideoFile(names []string, videoID string) string {
+	legacy := ""
+	for _, name := range names {
+		if !storage.FileNameHasVideoID(name, videoID) || isSidecarFile(name) || strings.HasSuffix(name, ".part") {
 			continue
 		}
 		if _, _, ok := parseEpisodeFilename(name); ok {
-			return filepath.Join(channelDir, name)
+			return name
 		}
-		legacy = append(legacy, name)
+		if legacy == "" {
+			legacy = name
+		}
 	}
-	if len(legacy) == 0 {
-		return ""
-	}
-	sort.Strings(legacy)
-	return filepath.Join(channelDir, legacy[0])
+	return legacy
 }
 
 func (d *Downloader) deleteInfoJSONFilesForVideo(channelDir, videoID string) error {
@@ -1064,14 +1097,8 @@ func (d *Downloader) deleteInfoJSONFilesForVideo(channelDir, videoID string) err
 		return fmt.Errorf("empty video id")
 	}
 
-	pattern := filepath.Join(channelDir, "*"+videoID+"*.info.json")
-	files, err := filepath.Glob(pattern)
-	if err != nil {
-		return fmt.Errorf("failed to search info json: %v", err)
-	}
-
 	var firstErr error
-	for _, file := range files {
+	for _, file := range videoFilesWithSuffix(channelDir, videoID, ".info.json") {
 		if rmErr := os.Remove(file); rmErr != nil {
 			if firstErr == nil {
 				firstErr = rmErr
@@ -1207,7 +1234,7 @@ func moveFilesForVideoID(fromDir, toDir, videoID string) (int, error) {
 			continue
 		}
 		name := entry.Name()
-		if !strings.Contains(name, videoID) {
+		if !storage.FileNameHasVideoID(name, videoID) {
 			continue
 		}
 
@@ -1301,6 +1328,8 @@ func isSkippableYtDlpOutput(output string) bool {
 		"members-only",
 		"requested format is not available",
 		"no video formats found",
+		strings.ToLower(patreonNoAccess),
+		strings.ToLower(patreonNoMedia),
 	}
 
 	for _, sig := range skippableSignals {
@@ -1335,8 +1364,10 @@ func extractSkipReason(output string) string {
 		}
 	}
 
-	if len(lines) > 0 {
-		return strings.TrimSpace(lines[len(lines)-1])
+	for i := len(lines) - 1; i >= 0; i-- {
+		if line := strings.TrimSpace(lines[i]); line != "" && !strings.HasPrefix(line, "WARNING:") {
+			return line
+		}
 	}
 
 	return "filtered out or unavailable"
@@ -1504,7 +1535,7 @@ func (d *Downloader) CleanOldVideosForVideo(_ string, videoID string, retentionD
 
 func findTrackedVideo(baseName string, videos []storage.DownloadedVideo) (storage.DownloadedVideo, bool) {
 	for _, vid := range videos {
-		if strings.Contains(baseName, vid.ID) {
+		if storage.FileNameHasVideoID(baseName, vid.ID) {
 			return vid, true
 		}
 	}
@@ -1539,7 +1570,7 @@ func (d *Downloader) RemoveChannelResources(channel storage.Channel) error {
 		}
 		name := filepath.Base(path)
 		for id := range trackedIDs {
-			if strings.Contains(name, id) {
+			if storage.FileNameHasVideoID(name, id) {
 				if rmErr := os.Remove(path); rmErr != nil && firstErr == nil {
 					firstErr = rmErr
 				}
@@ -1576,7 +1607,7 @@ func (d *Downloader) RemoveVideoResources(video storage.Video) error {
 		}
 		name := filepath.Base(path)
 		for id := range trackedIDs {
-			if strings.Contains(name, id) {
+			if storage.FileNameHasVideoID(name, id) {
 				if rmErr := os.Remove(path); rmErr != nil && firstErr == nil {
 					firstErr = rmErr
 				}
@@ -1746,7 +1777,7 @@ func (d *Downloader) generateNFOFile(channelDir string, metadata *VideoMetadata)
   <premiered>` + metadata.UploadDate + `</premiered>
   <aired>` + metadata.UploadDate + `</aired>
   <runtime>` + fmt.Sprintf("%d", metadata.Duration/60) + `</runtime>
-  <uniqueid type="youtube" default="true">` + escapeXML(metadata.ID) + `</uniqueid>
+  <uniqueid type="` + storage.SourceForID(metadata.ID) + `" default="true">` + escapeXML(metadata.ID) + `</uniqueid>
 ` + thumbXML + studioXML + channelURLXML + `
 ` + chaptersXML + `
 </episodedetails>`
@@ -1764,19 +1795,10 @@ func (d *Downloader) findLocalThumbnailForVideo(channelDir, videoID string) stri
 		return ""
 	}
 
-	patterns := []string{
-		filepath.Join(channelDir, "*"+videoID+"*.jpg"),
-		filepath.Join(channelDir, "*"+videoID+"*.jpeg"),
-		filepath.Join(channelDir, "*"+videoID+"*.png"),
-		filepath.Join(channelDir, "*"+videoID+"*.webp"),
-	}
-
-	for _, pattern := range patterns {
-		matches, err := filepath.Glob(pattern)
-		if err != nil || len(matches) == 0 {
-			continue
+	for _, suffix := range []string{".jpg", ".jpeg", ".png", ".webp"} {
+		if matches := videoFilesWithSuffix(channelDir, videoID, suffix); len(matches) > 0 {
+			return matches[0]
 		}
-		return matches[0]
 	}
 
 	return ""
@@ -1794,6 +1816,22 @@ func escapeXML(s string) string {
 
 // ffprobePath is the ffprobe binary used to read chapters back from downloaded files.
 var ffprobePath = "ffprobe"
+
+// probeDuration returns a media file's length in seconds, or 0 when it can't be read.
+func probeDuration(path string) int {
+	if path == "" {
+		return 0
+	}
+	out, err := exec.Command(ffprobePath, "-v", "quiet", "-show_entries", "format=duration", "-of", "csv=p=0", path).Output()
+	if err != nil {
+		return 0
+	}
+	seconds, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	if err != nil {
+		return 0
+	}
+	return int(seconds)
+}
 
 // readEmbeddedChapters returns the chapters stored in a media file, using ffprobe.
 func readEmbeddedChapters(path string) ([]VideoChapter, error) {

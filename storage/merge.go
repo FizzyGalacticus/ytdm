@@ -3,6 +3,7 @@ package storage
 import (
 	"database/sql"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -12,7 +13,7 @@ type CopyMode string
 
 const (
 	// CopyMerge keeps the destination's own channels and videos and upserts the
-	// source's by their YouTube IDs. See MergeDatabase.
+	// source's by their YouTube and Patreon IDs. See MergeDatabase.
 	CopyMerge CopyMode = "merge"
 	// CopyReplace deletes everything in the destination and copies the source
 	// verbatim, primary keys included. See CopyDatabase.
@@ -45,10 +46,11 @@ func Transfer(src, dst *Storage, mode CopyMode) (CopyResult, error) {
 var statusRank = map[string]int{"pending": 0, "downloaded": 1, "pruned": 2}
 
 // MergeDatabase upserts every channel and video from src into dst, matching them by
-// their YouTube IDs, so it works whatever dst already holds. Channels and videos that
+// their YouTube and Patreon IDs, so it works whatever dst already holds. Channels and videos that
 // exist only in dst are kept. For ones in both, src's settings, titles, and channel
 // links win, except that a video's status never regresses (pending < downloaded <
-// pruned). A video is either channel-owned or individually tracked, never both; src's
+// pruned). Channels or videos that src has linked together (a YouTube and a Patreon side)
+// but dst holds separately are joined. A video is either channel-owned or individually tracked, never both; src's
 // side wins. Everything runs in one dst transaction, so a failure changes nothing.
 func MergeDatabase(src, dst *Storage) (CopyResult, error) {
 	return mergeDatabase(src, dst, false)
@@ -113,6 +115,12 @@ func mergeDatabase(src, dst *Storage, keepExisting bool) (CopyResult, error) {
 	}
 	add(vCount)
 	add(vsCount)
+	// Identities can be dropped or kept back above; a video must still point at one it has.
+	if _, err := tx.Exec(`UPDATE videos SET primary_source_id = (SELECT MIN(source_id) FROM video_sources WHERE video_id = videos.id)
+		WHERE EXISTS (SELECT 1 FROM video_sources WHERE video_id = videos.id)
+		AND NOT EXISTS (SELECT 1 FROM video_sources WHERE video_id = videos.id AND source_id = videos.primary_source_id)`); err != nil {
+		return result, err
+	}
 
 	cv := tables["channel_videos"]
 	cvCount := TableCopyCount{Table: "channel_videos"}
@@ -169,6 +177,50 @@ func mergeDatabase(src, dst *Storage, keepExisting bool) (CopyResult, error) {
 	}
 	add(ivtCount)
 
+	dr := tables["duplicate_reviews"]
+	drCount := TableCopyCount{Table: "duplicate_reviews"}
+	for _, row := range dr.rows {
+		a, okA := videoMap[toInt64(row[dr.idx("video_id")])]
+		b, okB := videoMap[toInt64(row[dr.idx("other_video_id")])]
+		if !okA || !okB || a == b {
+			continue
+		}
+		values := append([]any(nil), row...)
+		values[dr.idx("video_id")], values[dr.idx("other_video_id")] = min(a, b), max(a, b)
+		// An answer given on either side stands.
+		res, err := tx.Exec(insertSQL("duplicate_reviews", dr.cols)+` ON CONFLICT (video_id, other_video_id) DO UPDATE
+			SET status = excluded.status WHERE duplicate_reviews.status = 'open' AND excluded.status = 'dismissed'`, values...)
+		if err != nil {
+			return result, fmt.Errorf("merging duplicate reviews: %w", err)
+		}
+		drCount.Rows++
+		if n, _ := res.RowsAffected(); n > 0 {
+			drCount.Inserted++
+		}
+	}
+	add(drCount)
+
+	imf := tables["import_files"]
+	imfCount := TableCopyCount{Table: "import_files"}
+	for _, row := range imf.rows {
+		dc, ok := channelMap[toInt64(row[imf.idx("channel_id")])]
+		if !ok {
+			continue
+		}
+		values := append([]any(nil), row...)
+		values[imf.idx("channel_id")] = dc
+		res, err := tx.Exec(insertSQL("import_files", imf.cols)+` ON CONFLICT (channel_id, name) DO UPDATE
+			SET status = excluded.status WHERE import_files.status = 'open' AND excluded.status = 'ignored'`, values...)
+		if err != nil {
+			return result, fmt.Errorf("merging import files: %w", err)
+		}
+		imfCount.Rows++
+		if n, _ := res.RowsAffected(); n > 0 {
+			imfCount.Inserted++
+		}
+	}
+	add(imfCount)
+
 	// json_import_state: once either side imported the legacy file, it stays imported.
 	js := tables["json_import_state"]
 	jsCount := TableCopyCount{Table: "json_import_state"}
@@ -193,9 +245,11 @@ func mergeDatabase(src, dst *Storage, keepExisting bool) (CopyResult, error) {
 
 // mergeEntities upserts channels or videos (the core table) together with their
 // per-source identity rows (channel_sources / video_sources), matching on (source_id,
-// source_<kind>_id). It returns a map from src primary keys to dst primary keys and the
-// set of dst keys that already existed. With keepExisting, existing rows are left as
-// they are, except that a video's status may advance.
+// source_<kind>_id). An entity can have an identity per source, so all of its rows are
+// matched together and it stays one entity. It returns a map from src primary keys to dst
+// primary keys and the set of dst keys that already existed. With keepExisting, existing
+// rows are left as they are, except that a video's status may advance and identities dst
+// lacks are added.
 func mergeEntities(tx *dbTx, core, sources tableRows, kind string, keepExisting bool) (map[int64]int64, map[int64]bool, TableCopyCount, TableCopyCount, error) {
 	coreTable, sourcesTable := kind+"s", kind+"_sources"
 	fk := kind + "_id"
@@ -204,117 +258,201 @@ func mergeEntities(tx *dbTx, core, sources tableRows, kind string, keepExisting 
 	srcCount := TableCopyCount{Table: sourcesTable}
 	pkMap := map[int64]int64{}
 	existing := map[int64]bool{}
+	inserted := map[int64]bool{}
+	fail := func(err error) (map[int64]int64, map[int64]bool, TableCopyCount, TableCopyCount, error) {
+		return nil, nil, coreCount, srcCount, err
+	}
 
-	coreByID := make(map[int64][]any, len(core.rows))
-	for _, row := range core.rows {
-		coreByID[toInt64(row[core.idx("id")])] = row
+	identities := map[int64][][]any{}
+	for _, row := range sources.rows {
+		pk := toInt64(row[sources.idx(fk)])
+		identities[pk] = append(identities[pk], row)
 	}
 	coreCols := without(core.cols, "id")
 	srcUpdateCols := without(sources.cols, fk, "source_id", natural)
 
-	for _, srow := range sources.rows {
-		srcPK := toInt64(srow[sources.idx(fk)])
-		crow, ok := coreByID[srcPK]
-		if !ok {
-			continue // an identity row with no core row can't exist under the FKs
+	for _, crow := range core.rows {
+		srcPK := toInt64(crow[core.idx("id")])
+		rows := identities[srcPK]
+		if len(rows) == 0 {
+			continue // nothing identifies it, so it can't be matched or shown
 		}
 		coreValues := pick(core, crow, coreCols)
 
+		// Find the dst entities any of the identities already belong to.
+		var matches []int64
+		for _, srow := range rows {
+			var pk int64
+			err := tx.QueryRow(`SELECT `+fk+` FROM `+sourcesTable+` WHERE source_id = ? AND `+natural+` = ?`,
+				srow[sources.idx("source_id")], srow[sources.idx(natural)]).Scan(&pk)
+			if err == sql.ErrNoRows {
+				continue
+			}
+			if err != nil {
+				return fail(err)
+			}
+			if !slices.Contains(matches, pk) {
+				matches = append(matches, pk)
+			}
+		}
+
 		var dstPK int64
-		err := tx.QueryRow(`SELECT `+fk+` FROM `+sourcesTable+` WHERE source_id = ? AND `+natural+` = ?`,
-			srow[sources.idx("source_id")], srow[sources.idx(natural)]).Scan(&dstPK)
-		switch {
-		case err == sql.ErrNoRows:
+		if len(matches) == 0 {
 			if err := tx.QueryRow(insertSQL(coreTable, coreCols)+` RETURNING id`, coreValues...).Scan(&dstPK); err != nil {
-				return nil, nil, coreCount, srcCount, fmt.Errorf("inserting %s: %w", kind, err)
+				return fail(fmt.Errorf("inserting %s: %w", kind, err))
+			}
+			inserted[dstPK] = true
+			coreCount.Inserted++
+		} else {
+			dstPK = matches[0]
+			if !inserted[dstPK] {
+				existing[dstPK] = true
+			}
+			if keepExisting {
+				if kind == "video" {
+					advanced, err := advanceStatus(tx, dstPK, coreCols, coreValues)
+					if err != nil {
+						return fail(err)
+					}
+					if advanced {
+						coreCount.Updated++
+					}
+				}
+			} else {
+				for _, other := range matches[1:] {
+					if err := foldEntity(tx, kind, other, dstPK); err != nil {
+						return fail(fmt.Errorf("joining %ss: %w", kind, err))
+					}
+				}
+				if kind == "video" {
+					if err := keepFurthestStatus(tx, dstPK, coreCols, coreValues); err != nil {
+						return fail(err)
+					}
+				}
+				if _, err := tx.Exec(updateSQL(coreTable, coreCols, "id = ?"), append(coreValues, dstPK)...); err != nil {
+					return fail(fmt.Errorf("updating %s: %w", kind, err))
+				}
+				coreCount.Updated++
+			}
+		}
+		coreCount.Rows++
+		pkMap[srcPK] = dstPK
+
+		for _, srow := range rows {
+			srcCount.Rows++
+			sourceID, naturalID := srow[sources.idx("source_id")], srow[sources.idx(natural)]
+			var ownerPK int64
+			err := tx.QueryRow(`SELECT `+fk+` FROM `+sourcesTable+` WHERE source_id = ? AND `+natural+` = ?`,
+				sourceID, naturalID).Scan(&ownerPK)
+			if err != nil && err != sql.ErrNoRows {
+				return fail(err)
+			}
+			if err == nil {
+				if keepExisting || len(srcUpdateCols) == 0 {
+					continue
+				}
+				args := append(pick(sources, srow, srcUpdateCols), sourceID, naturalID)
+				if _, err := tx.Exec(updateSQL(sourcesTable, srcUpdateCols, "source_id = ? AND "+natural+" = ?"), args...); err != nil {
+					return fail(fmt.Errorf("updating %s: %w", sourcesTable, err))
+				}
+				srcCount.Updated++
+				continue
+			}
+
+			// dst may identify the entity differently on this source, which only one can win.
+			var taken bool
+			if err := tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM `+sourcesTable+` WHERE `+fk+` = ? AND source_id = ?)`,
+				dstPK, sourceID).Scan(&taken); err != nil {
+				return fail(err)
+			}
+			if taken {
+				if keepExisting {
+					continue
+				}
+				if _, err := tx.Exec(`DELETE FROM `+sourcesTable+` WHERE `+fk+` = ? AND source_id = ?`, dstPK, sourceID); err != nil {
+					return fail(err)
+				}
 			}
 			values := append([]any(nil), srow...)
 			values[sources.idx(fk)] = dstPK
 			if _, err := tx.Exec(insertSQL(sourcesTable, sources.cols), values...); err != nil {
-				return nil, nil, coreCount, srcCount, fmt.Errorf("inserting %s: %w", sourcesTable, err)
+				return fail(fmt.Errorf("inserting %s: %w", sourcesTable, err))
 			}
-			coreCount.Inserted++
 			srcCount.Inserted++
-		case err != nil:
-			return nil, nil, coreCount, srcCount, err
-		case keepExisting:
-			existing[dstPK] = true
-			if kind == "video" {
-				advanced, err := advanceStatus(tx, dstPK, core, coreCols, coreValues)
-				if err != nil {
-					return nil, nil, coreCount, srcCount, err
-				}
-				if advanced {
-					coreCount.Updated++
-				}
-			}
-		default:
-			existing[dstPK] = true
-			if kind == "video" {
-				if err := keepFurthestStatus(tx, dstPK, core, coreCols, coreValues); err != nil {
-					return nil, nil, coreCount, srcCount, err
-				}
-			}
-			if _, err := tx.Exec(updateSQL(coreTable, coreCols, "id = ?"), append(coreValues, dstPK)...); err != nil {
-				return nil, nil, coreCount, srcCount, fmt.Errorf("updating %s: %w", kind, err)
-			}
-			if len(srcUpdateCols) > 0 {
-				args := append(pick(sources, srow, srcUpdateCols), srow[sources.idx("source_id")], srow[sources.idx(natural)])
-				if _, err := tx.Exec(updateSQL(sourcesTable, srcUpdateCols, "source_id = ? AND "+natural+" = ?"), args...); err != nil {
-					return nil, nil, coreCount, srcCount, fmt.Errorf("updating %s: %w", sourcesTable, err)
-				}
-			}
-			coreCount.Updated++
-			srcCount.Updated++
 		}
-		coreCount.Rows++
-		srcCount.Rows++
-		pkMap[srcPK] = dstPK
 	}
 	return pkMap, existing, coreCount, srcCount, nil
 }
 
-// advanceStatus moves the dst video to src's status when src's is further along.
-func advanceStatus(tx *dbTx, dstPK int64, core tableRows, cols []string, values []any) (bool, error) {
-	statusAt, downloadAt := indexOf(cols, "status"), indexOf(cols, "download_date")
-	if statusAt < 0 {
-		return false, nil
+// foldEntity moves everything from one channel or video into another and deletes it. An
+// identity the other already has for the same source is dropped.
+func foldEntity(tx *dbTx, kind string, from, into int64) error {
+	sourcesTable, fk := kind+"_sources", kind+"_id"
+	if kind == "channel" {
+		if _, err := tx.Exec(`UPDATE channel_videos SET channel_id = ? WHERE channel_id = ?`, into, from); err != nil {
+			return err
+		}
+	} else {
+		var status string
+		var download sql.NullString
+		var primary int64
+		if err := tx.QueryRow(`SELECT status, download_date, primary_source_id FROM videos WHERE id = ?`, from).Scan(&status, &download, &primary); err != nil {
+			return err
+		}
+		if _, err := advanceStatus(tx, into, []string{"status", "download_date", "primary_source_id"}, []any{status, nullToAny(download), primary}); err != nil {
+			return err
+		}
 	}
+	if _, err := tx.Exec(`UPDATE `+sourcesTable+` SET `+fk+` = ? WHERE `+fk+` = ?
+		AND source_id NOT IN (SELECT source_id FROM `+sourcesTable+` WHERE `+fk+` = ?)`, into, from, into); err != nil {
+		return err
+	}
+	_, err := tx.Exec(`DELETE FROM `+kind+`s WHERE id = ?`, from)
+	return err
+}
+
+func nullToAny(s sql.NullString) any {
+	if !s.Valid {
+		return nil
+	}
+	return s.String
+}
+
+// advanceStatus moves the dst video to src's status when src's is further along, along with
+// the source its files are named after.
+func advanceStatus(tx *dbTx, dstPK int64, cols []string, values []any) (bool, error) {
 	var dstStatus string
 	if err := tx.QueryRow(`SELECT status FROM videos WHERE id = ?`, dstPK).Scan(&dstStatus); err != nil {
 		return false, err
 	}
-	srcStatus, _ := values[statusAt].(string)
+	srcStatus, _ := values[indexOf(cols, "status")].(string)
 	if statusRank[srcStatus] <= statusRank[dstStatus] {
 		return false, nil
 	}
-	var download any
-	if downloadAt >= 0 {
-		download = values[downloadAt]
-	}
-	_, err := tx.Exec(`UPDATE videos SET status = ?, download_date = COALESCE(?, download_date) WHERE id = ?`, srcStatus, download, dstPK)
+	_, err := tx.Exec(`UPDATE videos SET status = ?, download_date = COALESCE(?, download_date), primary_source_id = ? WHERE id = ?`,
+		srcStatus, values[indexOf(cols, "download_date")], values[indexOf(cols, "primary_source_id")], dstPK)
 	return err == nil, err
 }
 
 // keepFurthestStatus rewrites values in place so an update never moves the dst video's
-// status backwards, keeping dst's status and download date when it is further along.
-func keepFurthestStatus(tx *dbTx, dstPK int64, core tableRows, cols []string, values []any) error {
+// status backwards, keeping dst's status, download date, and downloaded source when it is
+// further along.
+func keepFurthestStatus(tx *dbTx, dstPK int64, cols []string, values []any) error {
 	var dstStatus string
 	var dstDownload sql.NullString
-	if err := tx.QueryRow(`SELECT status, download_date FROM videos WHERE id = ?`, dstPK).Scan(&dstStatus, &dstDownload); err != nil {
+	var dstPrimary int64
+	if err := tx.QueryRow(`SELECT status, download_date, primary_source_id FROM videos WHERE id = ?`, dstPK).Scan(&dstStatus, &dstDownload, &dstPrimary); err != nil {
 		return err
 	}
-	statusAt, downloadAt := indexOf(cols, "status"), indexOf(cols, "download_date")
-	if statusAt < 0 {
-		return nil
-	}
+	statusAt := indexOf(cols, "status")
 	srcStatus, _ := values[statusAt].(string)
 	if statusRank[dstStatus] <= statusRank[srcStatus] {
 		return nil
 	}
 	values[statusAt] = dstStatus
-	if downloadAt >= 0 && dstDownload.Valid {
-		values[downloadAt] = dstDownload.String
+	values[indexOf(cols, "primary_source_id")] = dstPrimary
+	if dstDownload.Valid {
+		values[indexOf(cols, "download_date")] = dstDownload.String
 	}
 	return nil
 }

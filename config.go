@@ -16,6 +16,7 @@ type YtDlpConfig struct {
 	UpdateInterval          string `json:"update_interval_seconds"`          // Go duration string (e.g., "24h0m0s")
 	CookiesBrowser          string `json:"cookies_browser"`                  // firefox, chrome, or empty to disable
 	CookiesFile             string `json:"cookies_file"`                     // path to cookies.txt file
+	PatreonCookiesFile      string `json:"patreon_cookies_file"`             // path to Patreon's cookies.txt file
 	ExtractorSleepInterval  string `json:"extractor_sleep_interval_seconds"` // Go duration string
 	DownloadThroughputLimit string `json:"download_throughput_limit"`
 	RestrictFilenames       bool   `json:"restrict_filenames"`
@@ -56,6 +57,18 @@ type Config struct {
 	YtDlp                  YtDlpConfig         `json:"yt_dlp"`
 	Notifications          NotificationsConfig `json:"notifications"`
 	Subtitles              SubtitlesConfig     `json:"subtitles"`
+	ImportFiles            bool                `json:"import_files"` // import video files found in channel folders
+}
+
+// envDefaultDownloadDir is set by the Docker image, whose downloads volume is /app/downloads.
+const envDefaultDownloadDir = "YTDM_DEFAULT_DOWNLOAD_DIR"
+
+// defaultDownloadDir is used when the config doesn't set download_dir.
+func defaultDownloadDir() string {
+	if dir := strings.TrimSpace(os.Getenv(envDefaultDownloadDir)); dir != "" {
+		return dir
+	}
+	return "downloads"
 }
 
 // DefaultConfig returns a Config with default values
@@ -64,7 +77,7 @@ func DefaultConfig() *Config {
 		CheckInterval:      "5m0s",
 		RetentionDays:      7,
 		DisablePruning:     false,
-		DownloadDir:        "/app/downloads",
+		DownloadDir:        defaultDownloadDir(),
 		FileNamePattern:    "%(upload_date>%Y-%m-%d)s %(title)s-%(id)s.%(ext)s",
 		APIPort:            8080,
 		MaxConcurrent:      3,
@@ -80,6 +93,7 @@ func DefaultConfig() *Config {
 		},
 		Notifications: defaultNotificationsConfig(),
 		Subtitles:     defaultSubtitlesConfig(),
+		ImportFiles:   true,
 	}
 }
 
@@ -94,6 +108,7 @@ func LoadConfig(path string) (*Config, error) {
 	// Pre-fill settings whose defaults are "on", so a config file written before they
 	// existed picks up the defaults instead of the zero values.
 	config.Subtitles = defaultSubtitlesConfig()
+	config.ImportFiles = true
 	if err := json.Unmarshal(data, &config); err != nil {
 		return nil, err
 	}
@@ -146,7 +161,7 @@ func applyConfigDefaults(c *Config) {
 		c.CheckInterval = "5m0s"
 	}
 	if c.DownloadDir == "" {
-		c.DownloadDir = "/app/downloads"
+		c.DownloadDir = defaultDownloadDir()
 	}
 	if c.YtDlp.UpdateInterval == "" {
 		c.YtDlp.UpdateInterval = "24h0m0s"

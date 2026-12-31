@@ -412,15 +412,58 @@ async function loadStatus() {
                 ${data.data.database ? `<span class="ms-3"><strong>Database:</strong> ${escapeHtml(data.data.database === 'postgres' ? 'PostgreSQL' : 'SQLite')}</span>` : ''}
                 ${data.data.database_warning ? `<span class="badge bg-warning text-dark ms-3" title="${attr(data.data.database_warning)}"><i class="bi bi-exclamation-triangle me-1"></i>Database fallback</span>` : ''}
             `;
-            const cookiesUpdatedAt = data.data.cookies_updated_at;
-            const cookiesUpdatedBy = data.data.cookies_updated_by;
-            document.getElementById('cookiesLastUpdated').textContent = cookiesUpdatedAt
-                ? `${new Date(cookiesUpdatedAt).toLocaleString()}${cookiesUpdatedBy ? ` via ${cookiesUpdatedBy}` : ''}`
-                : 'never';
+            const describeCookies = (updatedAt, updatedBy) => (updatedAt
+                ? `${new Date(updatedAt).toLocaleString()}${updatedBy ? ` via ${updatedBy}` : ''}`
+                : 'never');
+            document.getElementById('cookiesLastUpdated').textContent = describeCookies(data.data.cookies_updated_at, data.data.cookies_updated_by);
+            const patreonCookies = data.data.cookies?.patreon || {};
+            document.getElementById('patreonCookiesLastUpdated').textContent = describeCookies(patreonCookies.updated_at, patreonCookies.updated_by);
         }
     } catch (error) {
         document.getElementById('status').innerHTML = '<span class="badge bg-danger">Error</span>';
     }
+}
+
+// The sites a channel can be linked to. Patreon IDs carry a "patreon-" prefix.
+const SOURCES = {
+    youtube: { label: 'YouTube', icon: 'bi-youtube' },
+    patreon: { label: 'Patreon', icon: 'bi-p-circle-fill' },
+};
+
+function sourceForID(id) {
+    return /^patreon-\d+(-\d+)?$/.test(id || '') ? 'patreon' : 'youtube';
+}
+
+function videoPageURL(id) {
+    if (sourceForID(id) === 'patreon') {
+        return `https://www.patreon.com/posts/${id.split('-')[1]}`;
+    }
+    return `https://www.youtube.com/watch?v=${encodeURIComponent(id)}`;
+}
+
+function videoPageLink(id) {
+    const source = SOURCES[sourceForID(id)];
+    return `<a href="${attr(videoPageURL(id))}" target="_blank" rel="noopener" class="btn btn-outline-primary btn-sm me-1" title="Open on ${source.label}">
+                <i class="bi ${source.icon}"></i>
+            </a>`;
+}
+
+function sourceInfo(source) {
+    return SOURCES[source] || { label: source, icon: 'bi-link-45deg' };
+}
+
+// A channel's links; an ID and URL alone count as one.
+function channelLinks(ch) {
+    return (ch.links && ch.links.length) ? ch.links : [{ source: sourceForID(ch.id), id: ch.id, url: ch.url, last_checked: ch.last_checked }];
+}
+
+function renderChannelLink(link) {
+    const source = sourceInfo(link.source);
+    const failed = link.last_error ? ' <i class="bi bi-exclamation-circle text-danger" title="Last check or download failed"></i>' : '';
+    return `<div>
+                <i class="bi ${source.icon} me-1" title="${attr(source.label)}"></i><small class="text-muted">${escapeHtml(link.url)}</small>${failed}
+                <span class="last-checked ms-2">Last checked: ${formatDate(link.last_checked)}</span>
+            </div>`;
 }
 
 // Load channels
@@ -436,7 +479,7 @@ async function loadChannels() {
             const allChannels = (data.data || []).slice().sort((a, b) =>
                 (a.name || '').localeCompare((b.name || ''), undefined, { sensitivity: 'base' })
             );
-            _trackedChannelIDs = new Set(allChannels.map(ch => ch.id).filter(Boolean));
+            _trackedChannelIDs = new Set(allChannels.flatMap(ch => channelLinks(ch).map(link => link.id)).filter(Boolean));
             _feedVideoLookup = {};
             _channelsByID = {};
             for (const ch of allChannels) {
@@ -517,9 +560,7 @@ async function loadChannels() {
                                         <div class="small text-muted">Published: ${formatDate(fv.published_at)}</div>
                                     </div>
                                     <div class="ms-2">
-                                        <a href="https://www.youtube.com/watch?v=${fv.id}" target="_blank" class="btn btn-outline-primary btn-sm me-1" title="Watch on YouTube">
-                                            <i class="bi bi-youtube"></i>
-                                        </a>
+                                        ${videoPageLink(fv.id)}
                                         <button class="btn btn-success btn-sm me-1" onclick="downloadFeedVideo('${ch.id}', '${fv.id}')" title="Download this video now">
                                             <i class="bi bi-download"></i> Download
                                         </button>
@@ -541,9 +582,7 @@ async function loadChannels() {
                                     <div class="small text-muted">Downloaded: ${formatDate(video.download_date)}</div>
                                 </div>
                                 <div class="ms-2">
-                                    <a href="https://www.youtube.com/watch?v=${video.id}" target="_blank" class="btn btn-outline-primary btn-sm me-1">
-                                        <i class="bi bi-youtube"></i>
-                                    </a>
+                                    ${videoPageLink(video.id)}
                                     <button class="btn btn-sm ${video.disable_pruning ? 'btn-outline-warning' : 'btn-outline-secondary'}" onclick="setChannelVideoPruning('${ch.id}', '${video.id}', ${!video.disable_pruning})" title="${video.disable_pruning ? 'Click to re-enable pruning' : 'Click to keep this video indefinitely'}">
                                         <i class="bi ${video.disable_pruning ? 'bi-unlock' : 'bi-lock'}"></i>
                                     </button>
@@ -573,8 +612,7 @@ async function loadChannels() {
                                     ${ch.download_shorts ? '<span class="badge bg-success ms-2">Shorts</span>' : ''}
                                     ${ch.disable_notifications ? '<span class="badge bg-secondary ms-2" title="Webhook notifications are off for this channel"><i class="bi bi-bell-slash me-1"></i>Muted</span>' : ''}
                                     ${errorBadge}<br>
-                                    <small class="text-muted">${escapeHtml(ch.url)}</small><br>
-                                    <span class="last-checked">Last checked: ${formatDate(ch.last_checked)}</span>
+                                    ${channelLinks(ch).map(renderChannelLink).join('')}
                                     ${errorSection}
                                 </div>
                                 <div class="ms-3">
@@ -603,6 +641,219 @@ async function loadChannels() {
     } catch (error) {
         _lastChannelsRenderKey = null;
         document.getElementById('channelsList').innerHTML = '<p class="text-danger">Failed to load channels</p>';
+    }
+}
+
+let _duplicates = [];
+
+// Load the pairs of videos waiting for a same-or-different decision
+async function loadDuplicates() {
+    try {
+        const response = await fetch(`${API_BASE}/duplicates`);
+        const data = await response.json();
+        _duplicates = (data.success && data.data) || [];
+        toggleDuplicatesCard();
+        document.getElementById('duplicatesList').innerHTML = _duplicates.map(renderDuplicate).join('');
+    } catch (error) {
+        console.error('Failed to load duplicates:', error);
+    }
+}
+
+let _imports = [];
+let _lastImportsKey = null;
+
+function toggleDuplicatesCard() {
+    const none = _duplicates.length === 0 && !_imports.some(file => file.duplicate_of);
+    document.getElementById('duplicatesCard').classList.toggle('d-none', none);
+}
+
+// Load the files in channel folders that ytdm couldn't import by itself
+async function loadImports() {
+    try {
+        const response = await fetch(`${API_BASE}/imports`);
+        const data = await response.json();
+        const files = (data.success && data.data) || [];
+        // Unchanged lists aren't drawn again, so an address being typed isn't lost.
+        const key = JSON.stringify(files.map(file => ({ ...file, checked_at: null })));
+        if (key === _lastImportsKey) return;
+        _lastImportsKey = key;
+        _imports = files;
+        const render = (wanted, html) => _imports.map((file, i) => (!!file.duplicate_of === wanted ? html(file, i) : '')).join('');
+        document.getElementById('importsList').innerHTML = render(false, renderImport);
+        document.getElementById('fileDuplicatesList').innerHTML = render(true, renderFileDuplicate);
+        document.getElementById('importsCard').classList.toggle('d-none', _imports.every(file => file.duplicate_of));
+        toggleDuplicatesCard();
+    } catch (error) {
+        console.error('Failed to load files to import:', error);
+    }
+}
+
+function formatFileSize(bytes) {
+    return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(bytes / 1e6, 0.1).toFixed(1)} MB`;
+}
+
+function importVideoDetails(video) {
+    const published = isSetDate(video.publish_date)
+        ? `Published ${new Date(video.publish_date).toLocaleDateString(undefined, { timeZone: 'UTC' })}`
+        : 'Unknown date';
+    return `${escapeHtml(sourceInfo(video.source).label)} · ${formatLength(video.duration)} · ${escapeHtml(published)}`;
+}
+
+function renderImport(file, index) {
+    const candidates = (file.candidates || []).map((video, i) => `
+        <div class="d-flex justify-content-between align-items-center gap-2 py-1">
+            <div class="text-break">
+                <a href="${attr(video.url)}" target="_blank" rel="noopener">${escapeHtml(video.title || video.id)}</a>
+                <div class="small text-muted">${importVideoDetails(video)}</div>
+            </div>
+            <button class="btn btn-outline-success btn-sm flex-shrink-0" onclick="resolveImport(${index}, 'match', ${i})">It's this one</button>
+        </div>`).join('');
+    return `
+        <div class="border-top border-secondary py-3">
+            <div class="small text-muted">${escapeHtml(file.channel_name)}</div>
+            <strong class="text-break">${escapeHtml(file.name)}</strong>
+            <div class="small text-muted mb-2">${formatLength(file.duration)} · ${formatFileSize(file.size)} · ${escapeHtml(file.reason)}</div>
+            ${candidates}
+            <div class="input-group input-group-sm mt-2">
+                <input type="text" class="form-control" id="importVideo-${index}" placeholder="Or paste the YouTube video or Patreon post address" aria-label="Video address for ${attr(file.name)}">
+                <button class="btn btn-outline-success" onclick="resolveImport(${index}, 'match')">Match</button>
+            </div>
+            <div class="mt-2">
+                <button class="btn btn-outline-secondary btn-sm" onclick="resolveImport(${index}, 'ignore')">Leave it alone</button>
+                <button class="btn btn-outline-danger btn-sm" onclick="resolveImport(${index}, 'delete')">Delete file</button>
+            </div>
+        </div>`;
+}
+
+function renderFileDuplicate(file, index) {
+    const existing = file.duplicate_of;
+    return `
+        <div class="border-top border-secondary py-3">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <span class="small text-muted">${escapeHtml(file.channel_name)} · ${escapeHtml(file.reason)}</span>
+                <button class="btn btn-success btn-sm flex-shrink-0" onclick="resolveImport(${index}, 'ignore')">Keep both</button>
+            </div>
+            <div class="row g-3">
+                <div class="col-md-6">
+                    <strong class="text-break">${escapeHtml(file.name)}</strong>
+                    <div class="small text-muted mb-2">Your file · ${formatLength(file.duration)}${file.quality ? ` · ${escapeHtml(file.quality)}` : ''} · ${formatFileSize(file.size)}</div>
+                    <button class="btn btn-outline-danger btn-sm" onclick="resolveImport(${index}, 'replace')">Keep only this file</button>
+                </div>
+                <div class="col-md-6">
+                    <strong class="text-break">${escapeHtml(existing.title || existing.id)}</strong>
+                    <div class="small text-muted mb-2">In ytdm · ${importVideoDetails(existing)}${existing.quality ? ` · ${escapeHtml(existing.quality)}` : ''}</div>
+                    <button class="btn btn-outline-danger btn-sm" onclick="resolveImport(${index}, 'delete')">Keep only ytdm's copy</button>
+                </div>
+            </div>
+        </div>`;
+}
+
+// Decide about a file: match it with a video (a suggestion by position, or the address
+// typed in), use it instead of ytdm's copy, delete it, or leave it alone
+async function resolveImport(index, action, candidate) {
+    const file = _imports[index];
+    if (!file) return;
+    const body = { channel_id: file.channel_id, name: file.name, action };
+    if (action === 'match') {
+        body.video = candidate === undefined ? document.getElementById(`importVideo-${index}`).value.trim() : file.candidates[candidate].id;
+        if (!body.video) {
+            showToast('Paste the address of the matching video first', true);
+            return;
+        }
+    }
+    if (action === 'delete' && !confirm(`Delete "${file.name}"? This can't be undone.`)) return;
+    if (action === 'replace' && !confirm(`Use "${file.name}" and delete the copy ytdm has of "${file.duplicate_of.title}"? This can't be undone.`)) return;
+    if (action === 'match') showToast('Importing the file…');
+    try {
+        const response = await fetch(`${API_BASE}/imports`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        });
+        const data = await response.json();
+        showToast(data.success ? data.data.message : (data.message || 'Failed to save'), !data.success);
+    } catch (error) {
+        showToast('Failed to save', true);
+    }
+    loadImports();
+    loadDuplicates();
+    loadChannels();
+}
+
+document.querySelectorAll('.scan-imports-btn').forEach(button => button.addEventListener('click', async () => {
+    try {
+        const response = await fetch(`${API_BASE}/imports/scan`, { method: 'POST' });
+        const data = await response.json();
+        showToast(data.success ? data.data.message : (data.message || 'Failed to start'), !data.success);
+        loadImports();
+    } catch (error) {
+        showToast('Failed to start', true);
+    }
+}));
+
+function formatLength(seconds) {
+    if (!seconds) return 'Unknown length';
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor(seconds / 60) % 60;
+    const s = String(seconds % 60).padStart(2, '0');
+    return h ? `${h}:${String(m).padStart(2, '0')}:${s}` : `${m}:${s}`;
+}
+
+function renderDuplicate(pair, index) {
+    const copies = pair.videos.map((video, i) => {
+        const other = pair.videos[1 - i];
+        // Keeping a copy that isn't on disk would leave neither.
+        const blocked = other.status === 'downloaded' && video.status !== 'downloaded';
+        const published = isSetDate(video.publish_date)
+            ? new Date(video.publish_date).toLocaleDateString(undefined, { timeZone: 'UTC' })
+            : 'Unknown date';
+        return `
+            <div class="col-md-6">
+                <div class="d-flex align-items-start mb-2">
+                    ${videoPageLink(video.id)}
+                    <div>
+                        <strong>${escapeHtml(video.title || video.id)}</strong>
+                        <div class="small text-muted">${escapeHtml(sourceInfo(video.source).label)} · ${formatLength(video.duration)}${video.quality ? ` · ${escapeHtml(video.quality)}` : ''} · Published ${escapeHtml(published)} · ${video.status === 'downloaded' ? 'Downloaded' : 'Not downloaded'}</div>
+                    </div>
+                </div>
+                <button class="btn btn-outline-danger btn-sm" onclick="resolveDuplicate(${index}, ${i})" ${blocked ? 'disabled title="Available once this copy is downloaded"' : ''}>
+                    Keep only the ${escapeHtml(sourceInfo(video.source).label)} copy
+                </button>
+            </div>`;
+    }).join('');
+    return `
+        <div class="border-top border-secondary py-3">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <span class="small text-muted">${escapeHtml(pair.channel_name)}</span>
+                <button class="btn btn-success btn-sm" onclick="resolveDuplicate(${index})">Keep both</button>
+            </div>
+            <div class="row g-3">${copies}</div>
+        </div>`;
+}
+
+// Answer a possible duplicate: keep one copy (by position), or both
+async function resolveDuplicate(index, keepIndex) {
+    const pair = _duplicates[index];
+    if (!pair) return;
+    const body = { video_ids: pair.videos.map(video => video.id) };
+    if (keepIndex !== undefined) {
+        const drop = pair.videos[1 - keepIndex];
+        const files = drop.status === 'downloaded' ? ' Its downloaded files will be deleted.' : '';
+        if (!confirm(`Remove the ${sourceInfo(drop.source).label} copy, "${drop.title || drop.id}"?${files}`)) return;
+        body.keep = pair.videos[keepIndex].id;
+    }
+    try {
+        const response = await fetch(`${API_BASE}/duplicates`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        });
+        const data = await response.json();
+        showToast(data.success ? data.data.message : (data.message || 'Failed to save'), !data.success);
+        loadDuplicates();
+        loadChannels();
+    } catch (error) {
+        showToast('Failed to save', true);
     }
 }
 
@@ -861,6 +1112,7 @@ async function loadConfig() {
             
             document.getElementById('retentionDays').value = config.retention_days;
             document.getElementById('disablePruning').checked = !!config.disable_pruning;
+            document.getElementById('importFiles').checked = !!config.import_files;
             document.getElementById('downloadDir').value = config.download_dir;
             document.getElementById('mediaServerDownloadDir').value = config.media_server_download_dir || '';
             document.getElementById('fileNamePattern').value = config.file_name_pattern;
@@ -991,81 +1243,69 @@ function openScopedLogs(scopeType, scopeID, scopeName) {
     loadLogs();
 }
 
-// Save pasted cookies with confirmation
-document.getElementById('saveCookiesBtn').addEventListener('click', async () => {
-    const cookieText = document.getElementById('cookiesPaste').value.trim();
+// Save or clear one site's cookies
+document.querySelectorAll('.save-cookies-btn').forEach(button => button.addEventListener('click', async () => {
+    const { site } = button.dataset;
+    const label = sourceInfo(site).label;
+    const input = document.getElementById(`cookiesPaste-${site}`);
+    const cookieText = input.value.trim();
     if (!cookieText) {
-        showToast('Please paste some cookies first', true);
+        showToast(`Please paste some ${label} cookies first`, true);
         return;
     }
-
-    // Check if cookies already exist
-    let confirmMessage = 'Save these cookies?';
-    try {
-        const response = await fetch(`${API_BASE}/config`);
-        const data = await response.json();
-        if (data.data && data.data.yt_dlp && data.data.yt_dlp.cookies_file) {
-            confirmMessage = 'This will overwrite your existing cookies. Continue?';
-        }
-    } catch (e) {
-        // Continue regardless
-    }
-
-    if (!confirm(confirmMessage)) {
+    if (!confirm(`Save these cookies? They replace the stored ${label} cookies.`)) {
         return;
     }
+    if (await postCookies('/cookies', { cookie_text: cookieText, site }, `Failed to save ${label} cookies`)) {
+        showToast(`${label} cookies saved`);
+        input.value = '';
+    }
+}));
 
+document.querySelectorAll('.clear-cookies-btn').forEach(button => button.addEventListener('click', async () => {
+    const { site } = button.dataset;
+    const label = sourceInfo(site).label;
+    if (!confirm(`Clear the stored ${label} cookies? This cannot be undone.`)) {
+        return;
+    }
+    if (await postCookies('/cookies/clear', { site }, `Failed to clear ${label} cookies`)) {
+        showToast(`${label} cookies cleared`);
+        document.getElementById(`cookiesPaste-${site}`).value = '';
+    }
+}));
+
+async function postCookies(path, body, failure) {
     try {
-        const response = await fetch(`${API_BASE}/cookies`, {
+        const response = await fetch(`${API_BASE}${path}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ cookie_text: cookieText })
+            body: JSON.stringify(body)
         });
         const data = await response.json();
-        if (data.success) {
-            showToast('Cookies saved successfully!');
-            document.getElementById('cookiesPaste').value = '';
-            loadStatus();
-            loadConfig();
-        } else {
-            showToast(data.message || 'Failed to save cookies', true);
+        if (!data.success) {
+            showToast(data.message || failure, true);
+            return false;
         }
     } catch (error) {
-        showToast('Failed to save cookies', true);
+        showToast(failure, true);
+        return false;
     }
-});
-
-// Clear all cookies
-document.getElementById('clearCookiesBtn').addEventListener('click', async () => {
-    if (!confirm('Are you sure you want to clear all cookies? This cannot be undone.')) {
-        return;
-    }
-
-    try {
-        const response = await fetch(`${API_BASE}/cookies/clear`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' }
-        });
-        const data = await response.json();
-        if (data.success) {
-            showToast('All cookies cleared!');
-            document.getElementById('cookiesPaste').value = '';
-            loadStatus();
-            loadConfig();
-        } else {
-            showToast(data.message || 'Failed to clear cookies', true);
-        }
-    } catch (error) {
-        showToast('Failed to clear cookies', true);
-    }
-});
+    loadConfig();
+    loadStatus();
+    return true;
+}
 
 // Add channel
 document.getElementById('addChannelForm').addEventListener('submit', async (e) => {
     e.preventDefault();
     const form = e.currentTarget;
     const name = document.getElementById('channelName').value;
-    const url = document.getElementById('channelURL').value;
+    const url = document.getElementById('channelURL').value.trim();
+    const patreonURL = document.getElementById('channelPatreonURL').value.trim();
+    if (!url && !patreonURL) {
+        showToast('Enter a YouTube or Patreon URL', true);
+        return;
+    }
     const retention = parseInt(document.getElementById('channelRetention').value) || 0;
     const cutoffDate = document.getElementById('channelCutoffDate').value;
     const quality = document.getElementById('channelQuality').value;
@@ -1077,7 +1317,7 @@ document.getElementById('addChannelForm').addEventListener('submit', async (e) =
 
     const channelData = {
         name,
-        url,
+        links: [url, patreonURL].filter(Boolean).map(u => ({ url: u })),
         retention_days: retention,
         disable_pruning: disablePruning,
         video_quality: quality,
@@ -1152,6 +1392,107 @@ async function setChannelVideoPruning(channelId, videoId, disablePruning) {
     }
 }
 
+function renderEditChannelLinks(ch) {
+    const links = channelLinks(ch);
+    document.getElementById('editChannelLinks').innerHTML = links.map(link => {
+        const source = sourceInfo(link.source);
+        return `
+            <div class="d-flex justify-content-between align-items-center mb-1">
+                <span class="text-break"><i class="bi ${source.icon} me-1" title="${attr(source.label)}"></i>${escapeHtml(link.url)}</span>
+                ${links.length > 1 ? `<button type="button" class="btn btn-outline-danger btn-sm ms-2" onclick="removeChannelLink(${jsArg(link.source)})" title="Stop checking ${attr(source.label)}. Downloaded videos are kept."><i class="bi bi-x-lg"></i></button>` : ''}
+            </div>`;
+    }).join('');
+
+    const missing = Object.keys(SOURCES).filter(name => !links.some(link => link.source === name));
+    document.getElementById('editChannelAddLink').classList.toggle('d-none', missing.length === 0);
+    document.getElementById('editChannelLinkURL').placeholder = `${missing.map(name => SOURCES[name].label).join(' or ')} URL`;
+}
+
+// Offers the channels that could be merged into the edited one: those without a link for a
+// site it already has.
+function renderMergeChoices(ch) {
+    const sources = channelLinks(ch).map(link => link.source);
+    const choices = Object.values(_channelsByID).filter(other =>
+        other.id !== ch.id && !channelLinks(other).some(link => sources.includes(link.source)));
+    document.getElementById('editChannelMerge').classList.toggle('d-none', choices.length === 0);
+    document.getElementById('editChannelMergeFrom').innerHTML = '<option value="">Merge another channel…</option>'
+        + choices.map(other => `<option value="${attr(other.id)}">${escapeHtml(other.name)} (${channelLinks(other).map(link => sourceInfo(link.source).label).join(', ')})</option>`).join('');
+}
+
+document.getElementById('editChannelMergeBtn').addEventListener('click', async (e) => {
+    const button = e.currentTarget;
+    const id = document.getElementById('editChannelId').value;
+    const into = _channelsByID[id];
+    const from = _channelsByID[document.getElementById('editChannelMergeFrom').value];
+    if (!into || !from) return;
+    const retention = into.disable_pruning
+        ? 'videos are kept indefinitely'
+        : into.retention_days ? `videos are deleted ${into.retention_days} days after download` : 'the default retention applies';
+    if (!confirm(`Merge "${from.name}" into "${into.name}"? Its videos and files move over, and "${from.name}" is removed. The settings of "${into.name}" apply from then on: ${retention}. This can't be undone.`)) return;
+    button.disabled = true;
+    try {
+        const response = await fetch(`${API_BASE}/channels/${id}/merge`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ from: from.id })
+        });
+        const data = await response.json();
+        if (data.success) {
+            showToast('Channels merged');
+            bootstrap.Modal.getInstance(document.getElementById('editChannelModal')).hide();
+            loadChannels();
+            loadStatus();
+            loadDuplicates();
+        } else {
+            showToast(data.message || 'Failed to merge channels', true);
+        }
+    } catch (error) {
+        showToast('Failed to merge channels', true);
+    }
+    button.disabled = false;
+});
+
+// Adds or removes one of the edited channel's links. These save right away, unlike the
+// rest of the form.
+async function changeChannelLink(path, options, message) {
+    const id = document.getElementById('editChannelId').value;
+    try {
+        const response = await fetch(`${API_BASE}/channels/${id}/links${path}`, options);
+        const data = await response.json();
+        if (!data.success) {
+            showToast(data.message || 'Failed to change the channel links', true);
+            return;
+        }
+        showToast(message);
+        document.getElementById('editChannelId').value = data.data.id;
+        document.getElementById('editChannelLinkURL').value = '';
+        renderEditChannelLinks(data.data);
+        renderMergeChoices(data.data);
+        loadChannels();
+    } catch (error) {
+        showToast('Failed to change the channel links', true);
+    }
+}
+
+document.getElementById('editChannelAddLinkBtn').addEventListener('click', async (e) => {
+    const button = e.currentTarget;
+    const url = document.getElementById('editChannelLinkURL').value.trim();
+    if (!url) return;
+    button.disabled = true;
+    await changeChannelLink('', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url }),
+    }, 'Link added');
+    button.disabled = false;
+});
+
+function removeChannelLink(source) {
+    const { label } = sourceInfo(source);
+    if (!confirm(`Stop checking ${label} for this channel? Its downloaded videos are kept, and its pending ${label} videos are dropped.`)) return;
+    changeChannelLink(`/${source}`, { method: 'DELETE' }, `${label} link removed`);
+}
+
 // Open edit channel modal
 function openEditChannelModal(id) {
     const ch = _channelsByID[id];
@@ -1161,7 +1502,7 @@ function openEditChannelModal(id) {
     }
     const { name, retention_days: retentionDays, disable_pruning: disablePruning, cutoff_date: cutoffDate,
         video_quality: videoQuality, video_format: videoFormat, download_shorts: downloadShorts,
-        skip_auto_download: skipAutoDownload, disable_notifications: disableNotifications } = ch;
+        skip_auto_download: skipAutoDownload, disable_notifications: disableNotifications, prefer_patreon: preferPatreon } = ch;
     document.getElementById('editChannelId').value = id;
     document.getElementById('editChannelName').value = name;
     document.getElementById('editChannelRetention').value = retentionDays || '';
@@ -1180,6 +1521,10 @@ function openEditChannelModal(id) {
     document.getElementById('editChannelDownloadShorts').checked = downloadShorts || false;
     document.getElementById('editChannelAutoDownload').checked = !skipAutoDownload;
     document.getElementById('editChannelNotify').checked = !disableNotifications;
+    document.getElementById('editChannelPreferPatreon').checked = !!preferPatreon;
+    document.getElementById('editChannelLinkURL').value = '';
+    renderEditChannelLinks(ch);
+    renderMergeChoices(ch);
 
     const modal = new bootstrap.Modal(document.getElementById('editChannelModal'));
     modal.show();
@@ -1205,6 +1550,7 @@ document.getElementById('saveChannelEditsBtn').addEventListener('click', async (
         download_shorts: downloadShorts,
         skip_auto_download: skipAutoDownload,
         disable_notifications: disableNotifications,
+        prefer_patreon: document.getElementById('editChannelPreferPatreon').checked,
     };
 
     // Only include cutoff date if it's set
@@ -1370,6 +1716,7 @@ document.getElementById('configForm').addEventListener('submit', async (e) => {
         check_interval_seconds: checkIntervalStr,
         retention_days: parseInt(document.getElementById('retentionDays').value),
         disable_pruning: document.getElementById('disablePruning').checked,
+        import_files: document.getElementById('importFiles').checked,
         download_dir: document.getElementById('downloadDir').value,
         media_server_download_dir: document.getElementById('mediaServerDownloadDir').value.trim(),
         file_name_pattern: document.getElementById('fileNamePattern').value,
@@ -1630,7 +1977,12 @@ async function loadRecentDownloads(force = false) {
 
 function renderRecentDownloadRow(d) {
     const id = encodeURIComponent(d.id);
-    const url = attr(/^https?:\/\//.test(d.url || '') ? d.url : `https://www.youtube.com/watch?v=${id}`);
+    const url = attr(/^https?:\/\//.test(d.url || '') ? d.url : videoPageURL(d.id));
+    const source = sourceForID(d.id);
+    // Patreon has no public thumbnail address that can be built from an ID.
+    const thumbnail = source === 'youtube'
+        ? `<img src="https://i.ytimg.com/vi/${id}/mqdefault.jpg" alt="" loading="lazy" width="120" height="68" class="rounded" style="object-fit: cover">`
+        : `<span class="d-flex align-items-center justify-content-center bg-secondary rounded link-light" style="width: 120px; height: 68px"><i class="bi ${SOURCES[source].icon} fs-3"></i></span>`;
     const channel = escapeHtml(d.channel_name || d.channel_id || 'Unknown');
     const individual = d.individual ? ' <span class="badge bg-secondary">Individual</span>' : '';
     // Publish dates are day-precision values stored as UTC midnight; show that day, not the local one.
@@ -1644,7 +1996,7 @@ function renderRecentDownloadRow(d) {
         <tr>
             <td class="d-none d-sm-table-cell">
                 <a href="${url}" target="_blank" rel="noopener">
-                    <img src="https://i.ytimg.com/vi/${id}/mqdefault.jpg" alt="" loading="lazy" width="120" height="68" class="rounded" style="object-fit: cover">
+                    ${thumbnail}
                 </a>
             </td>
             <td>
@@ -1665,6 +2017,8 @@ document.getElementById('downloads-tab').addEventListener('shown.bs.tab', () => 
 // before videos are rendered (prevents missing Move/Convert buttons on first paint).
 loadStatus();
 loadChannels().then(loadVideos);
+loadDuplicates();
+loadImports();
 loadConfig();
 loadDatabaseInfo();
 loadLogs();
@@ -1674,6 +2028,8 @@ loadRecentDownloads();
 // Refresh data every 30 seconds
 setInterval(() => {
     loadStatus();
+    loadDuplicates();
+    loadImports();
     loadChannels().then(loadVideos);
     loadLogs();
     loadRecentDownloads();

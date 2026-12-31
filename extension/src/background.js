@@ -105,16 +105,17 @@ ext.contextMenus.onClicked.addListener(async (info, tab) => {
     }
 });
 
-// YouTube rotates session cookies while you browse, which is what makes a hand-exported
+// Sites rotate session cookies while you browse, which is what makes a hand-exported
 // cookies.txt go stale. Re-creating the alarm on every change debounces bursts of rotations
 // into one check a minute after they settle.
 ext.cookies.onChanged.addListener(async ({ cookie }) => {
-    if (!cookie.domain.endsWith('youtube.com') || !AUTH_COOKIE_NAMES.includes(cookie.name)) {
+    const site = SITES.find(({ domain, authCookieNames }) => cookie.domain.endsWith(domain) && authCookieNames.includes(cookie.name));
+    if (!site) {
         return;
     }
 
-    const { enabled, serverUrl } = await getSettings();
-    if (enabled && serverUrl) {
+    const settings = await getSettings();
+    if (settings.enabled && settings.serverUrl && enabledSites(settings).includes(site)) {
         await ext.alarms.create(SYNC_SOON_ALARM, { delayInMinutes: MIN_INTERVAL_MINUTES });
     }
 });

@@ -30,9 +30,18 @@ Primary runtime artifacts:
 - `config.go`: config model and load/save behavior
 - `storage/`: persistent data/state management for both SQLite and PostgreSQL
 - `database.go`: backend selection from env vars and the `ytdm migrate-db` command
+- `channel_links.go`: resolving YouTube/Patreon channel URLs and the channel link endpoints
+- `patreon.go`: Patreon post listing and lookup, and Patreon file naming
+- `duplicates.go`: matching a channel's YouTube videos with its Patreon ones, and the review endpoint
+- `channel_merge.go`: merging two channels (files, database, then a duplicate check)
+- `import.go`, `import_api.go`: importing video files ytdm didn't create, and the decisions left to the user
+- `quality.go`: reading a video file's quality and comparing copies
 - `notify.go`: webhook notifications (event types, ntfy and JSON delivery, templates)
 - `scheduler.go`: periodic jobs
 - `downloader.go`: `yt-dlp` interaction and download flow
+- `cookies.go`: per-site cookies (YouTube, Patreon) and the temporary jar each yt-dlp run gets
+- `binary_dir.go`: makes the binary's folder the working directory. Keep default paths relative
+- `js_runtime.go`: lets yt-dlp use Node when Deno is missing (only if that yt-dlp has `--js-runtimes`)
 - `updater.go`: `yt-dlp` auto-update logic
 - `startup_cleanup.go`: startup reconciliation/cleanup
 - `extension_bundle.go`: serves the embedded browser extension (`extension/`) for install from the web UI
@@ -93,14 +102,41 @@ Primary runtime artifacts:
 - Subtitle files are sidecars (`isSidecarFile`) and keep their `.<lang>.srt` suffix through renames (`splitPortableFilename`)
 - Download progress comes from yt-dlp `--progress-template` lines with ytdm prefixes, filtered out of the output the downloader inspects
 
-8. Reconciliation behavior:
+8. Cookies are per site (`cookies.go`):
+- `POST /api/cookies` replaces only the sites its text contains; never let one site's push touch another's file
+- yt-dlp always gets a temporary jar, never the stored file: it writes the jar back, and an expired Patreon session is deleted from it. That deletion is how an expired session is detected, since Patreon answers as if signed out instead of failing
+- YouTube is tried without cookies first; Patreon always uses them from the start
+
+9. Reconciliation behavior:
 - `ReconcileDownloadedVideos` removes orphaned downloaded-video entries whose files are missing
 - Channel records are durable and not auto-removed as "expired"
 
+10. Channel links and sources (`storage/sources.go`):
+- A channel has at most one link per source (`channel_sources`). Settings belong to the channel; last checked, last error and the backlog scan belong to the link, so pass the link's ID to those storage calls. Any link's ID finds the channel
+- `Channel.ID` is the YouTube link's ID when there is one, so it changes when that link is added or removed
+- Patreon IDs are always stored as `patreon-<number>` (`patreon-<post>-<n>` for one video of several in a post). Match files to videos with `storage.FileNameHasVideoID`, never `strings.Contains`: a bare number can match a date or a longer ID
+- Patreon posts are listed as bare URLs; each unseen post is looked up once with `--ignore-no-formats-error`, which gives locked and text posts' dates too, so the scan knows where to stop
+- A YouTube video embedded in a Patreon post is stored under its YouTube ID, with the post as a second `video_sources` row (`LinkVideo`). Don't store it as a Patreon video
+- yt-dlp's own ID for a Patreon video is ambiguous, so ytdm writes its ID into the output pattern and `--print` template itself
+- `videos.primary_source_id` is the source whose copy is downloaded and whose ID names the files
+
+11. Duplicate matching (`duplicates.go`):
+- When both copies are downloaded and `judgeDuplicate` is certain, `settleDuplicates` keeps the better one (`compareQuality` in `quality.go`) and deletes the other. Never delete on anything less certain; those wait for `POST /api/duplicates`
+- Only equal title words and numbers, near-equal lengths, and close dates link two uploads automatically (`sameVideo`). Anything less certain is downloaded and put in `duplicate_reviews`
+- Matching runs for each newly found video on either link, so it works whichever copy appears first. Dismissed pairs stay recorded so they aren't raised again
+
+12. Importing files (`import.go`):
+- Only an exact ID, or an equal title with a matching length, imports a file by itself. Anything else goes to `import_files` for the user
+- A second copy of a downloaded video is settled by quality (`keepBetterCopy`), but only when both files are readable and equally long; otherwise the user is asked. No other file is deleted without an answer to `POST /api/imports`. Import failures put every file back
+- Imported videos follow the channel's retention from the import date (a deliberate choice)
+- Files the user already had (`.nfo`, images, subtitles) are renamed, never overwritten
+
 ## API Surface (high level)
 
-- Channels: `GET/POST/DELETE /api/channels`
+- Channels: `GET/POST/DELETE /api/channels`, `POST /api/channels/{id}/links`, `DELETE /api/channels/{id}/links/{source}`, `POST /api/channels/{id}/merge`
 - Videos: `GET/POST/DELETE /api/videos`
+- Duplicates: `GET/POST /api/duplicates`
+- Imports: `GET/POST /api/imports`, `POST /api/imports/scan`
 - Config: `GET/PUT /api/config`
 - Cookies: `POST /api/cookies`, `POST /api/cookies/clear`
 - Status: `GET /api/status`, `GET /api/downloads` (queue and progress), `GET /api/downloads/recent` (recently downloaded videos), `GET /health`

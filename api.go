@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -40,9 +41,8 @@ type APIServer struct {
 	server  *http.Server
 	logs    *LogBuffer
 
-	cookiesMu        sync.Mutex
-	cookiesUpdatedAt time.Time
-	cookiesUpdatedBy string
+	cookiesMu      sync.Mutex
+	cookiesUpdates map[string]cookiesUpdateInfo // by site
 }
 
 // cookiesSourceWebUI is recorded when a cookies POST doesn't name its source.
@@ -89,6 +89,9 @@ func (api *APIServer) routes() http.Handler {
 	// API endpoints
 	mux.HandleFunc("/api/channels", api.handleChannels)
 	mux.HandleFunc("/api/channels/", api.handleChannelByID)
+	mux.HandleFunc("/api/duplicates", api.handleDuplicates)
+	mux.HandleFunc("/api/imports", api.handleImports)
+	mux.HandleFunc("/api/imports/scan", api.handleImportScan)
 	mux.HandleFunc("/api/videos/convert-to-channel", api.handleConvertToChannel)
 	mux.HandleFunc("/api/videos", api.handleVideos)
 	mux.HandleFunc("/api/videos/", api.handleVideoByID)
@@ -195,26 +198,8 @@ func (api *APIServer) addChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Resolve canonical channel ID (UC...) so RSS lookups work for @handle URLs.
-	if channel.URL != "" {
-		if extractedID, err := extractChannelID(channel.URL); err == nil && strings.HasPrefix(extractedID, "UC") {
-			channel.ID = extractedID
-		} else {
-			downloader := NewDownloader(api.config)
-			resolvedID, resolveErr := downloader.ResolveChannelID(channel.URL)
-			if resolveErr == nil && resolvedID != "" {
-				channel.ID = resolvedID
-			} else if channel.ID == "" {
-				channel.ID = extractIDFromURL(channel.URL)
-				if resolveErr != nil {
-					log.Printf("Warning: failed to resolve canonical channel ID for %s, using fallback id %s: %v", channel.URL, channel.ID, resolveErr)
-				}
-			}
-		}
-	}
-
-	if channel.ID == "" {
-		api.sendError(w, http.StatusBadRequest, "Could not determine channel ID from URL")
+	if err := resolveNewChannelLinks(NewDownloader(api.config), &channel); err != nil {
+		api.sendError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -291,20 +276,27 @@ func (api *APIServer) handleChannelByID(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	// Handle merging: POST /api/channels/{id}/merge
+	if len(parts) == 5 && parts[4] == "merge" {
+		api.handleMergeChannel(w, r, id)
+		return
+	}
+
+	// Handle channel links: POST /api/channels/{id}/links, DELETE /api/channels/{id}/links/{source}
+	if len(parts) >= 5 && parts[4] == "links" {
+		source := ""
+		if len(parts) >= 6 {
+			source = parts[5]
+		}
+		api.handleChannelLinks(w, r, id, source)
+		return
+	}
+
 	switch r.Method {
 	case http.MethodDelete:
-		var target *storage.Channel
-		for _, ch := range api.storage.GetChannels() {
-			if ch.ID == id {
-				c := ch
-				target = &c
-				break
-			}
-		}
-
-		if target != nil {
+		if target, ok := api.storage.GetChannel(id); ok {
 			downloader := NewDownloader(api.config)
-			if err := downloader.RemoveChannelResources(*target); err != nil {
+			if err := downloader.RemoveChannelResources(target); err != nil {
 				api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to remove channel resources: %v", err))
 				return
 			}
@@ -360,6 +352,7 @@ func (api *APIServer) updateChannel(w http.ResponseWriter, r *http.Request, id s
 		// Pointer so clients that predate the field don't silently re-enable
 		// notifications for a channel that opted out.
 		DisableNotifications *bool `json:"disable_notifications"`
+		PreferPatreon        *bool `json:"prefer_patreon"`
 	}
 
 	if err := json.NewDecoder(r.Body).Decode(&updateData); err != nil {
@@ -378,6 +371,13 @@ func (api *APIServer) updateChannel(w http.ResponseWriter, r *http.Request, id s
 		}
 	}
 
+	if updateData.PreferPatreon != nil {
+		if err := api.storage.SetChannelPreferPatreon(id, *updateData.PreferPatreon); err != nil {
+			api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to update channel: %v", err))
+			return
+		}
+	}
+
 	logScopef("channel", id, id, "Channel updated via API: %s", id)
 	api.sendSuccess(w, map[string]string{"id": id})
 }
@@ -385,21 +385,14 @@ func (api *APIServer) updateChannel(w http.ResponseWriter, r *http.Request, id s
 // handleManualFeedVideoDownload triggers a manual download for a specific feed video.
 // The download runs asynchronously; a 200 response means the job was queued.
 func (api *APIServer) handleManualFeedVideoDownload(w http.ResponseWriter, r *http.Request, channelID, videoID string) {
-	var targetChannel *storage.Channel
-	for _, ch := range api.storage.GetChannels() {
-		if ch.ID == channelID {
-			c := ch
-			targetChannel = &c
-			break
-		}
-	}
-	if targetChannel == nil {
+	ch, ok := api.storage.GetChannel(channelID)
+	if !ok {
 		api.sendError(w, http.StatusNotFound, "Channel not found")
 		return
 	}
 
 	var feedVideo *storage.FeedVideo
-	for _, fv := range targetChannel.FeedVideos {
+	for _, fv := range ch.FeedVideos {
 		if fv.ID == videoID {
 			v := fv
 			feedVideo = &v
@@ -411,7 +404,6 @@ func (api *APIServer) handleManualFeedVideoDownload(w http.ResponseWriter, r *ht
 		return
 	}
 
-	ch := *targetChannel
 	fv := *feedVideo
 	tracked := ActiveDownload{VideoID: fv.ID, Title: fv.Title, ScopeType: "channel", ScopeID: ch.ID, ScopeName: ch.Name, Manual: true}
 	if !downloads.Start(tracked) {
@@ -424,7 +416,7 @@ func (api *APIServer) handleManualFeedVideoDownload(w http.ResponseWriter, r *ht
 		result, err := dl.DownloadVideoWithOptions(fv.URL, fv.ID, ch.Name, ch.VideoQuality, ch.VideoFormat, true, false, downloadOptionsFor(fv.ID))
 		if err != nil {
 			logScopef("channel", ch.ID, ch.Name, "Manual download failed for video %s: %v", fv.ID, err)
-			if setErr := api.storage.SetChannelError(ch.ID, fmt.Sprintf("Manual download of %q failed: %v", fv.Title, err)); setErr != nil {
+			if setErr := api.storage.SetChannelVideoError(ch.ID, fv.ID, fmt.Sprintf("Manual download of %q failed: %v", fv.Title, err)); setErr != nil {
 				log.Printf("Failed to set channel error after manual download failure: %v", setErr)
 			}
 			return
@@ -459,17 +451,13 @@ func (api *APIServer) handleManualFeedVideoDownload(w http.ResponseWriter, r *ht
 // or re-surfaced by future RSS scans.
 func (api *APIServer) handleDismissFeedVideo(w http.ResponseWriter, r *http.Request, channelID, videoID string) {
 	var feedVideo *storage.FeedVideo
-	for _, ch := range api.storage.GetChannels() {
-		if ch.ID != channelID {
-			continue
-		}
+	if ch, ok := api.storage.GetChannel(channelID); ok {
 		for _, fv := range ch.FeedVideos {
 			if fv.ID == videoID {
 				v := fv
 				feedVideo = &v
 			}
 		}
-		break
 	}
 	if feedVideo == nil {
 		api.sendError(w, http.StatusNotFound, "Feed video not found")
@@ -597,6 +585,8 @@ func (api *APIServer) handleConvertToChannel(w http.ResponseWriter, r *http.Requ
 
 	var channelURL string
 	switch {
+	case storage.SourceForID(req.UploaderID) == sitePatreon:
+		channelURL = "https://www.patreon.com/m/" + storage.PatreonNumber(req.UploaderID)
 	case strings.HasPrefix(req.UploaderID, "UC"):
 		channelURL = "https://www.youtube.com/channel/" + req.UploaderID
 	case strings.HasPrefix(req.UploaderID, "@"):
@@ -613,7 +603,9 @@ func (api *APIServer) handleConvertToChannel(w http.ResponseWriter, r *http.Requ
 	dl := NewDownloader(api.config)
 
 	var channelID string
-	if extractedID, err := extractChannelID(channelURL); err == nil && strings.HasPrefix(extractedID, "UC") {
+	if storage.SourceForID(req.UploaderID) == sitePatreon {
+		channelID = req.UploaderID
+	} else if extractedID, err := extractChannelID(channelURL); err == nil && strings.HasPrefix(extractedID, "UC") {
 		channelID = extractedID
 	} else {
 		resolvedID, resolveErr := dl.ResolveChannelID(channelURL)
@@ -652,11 +644,9 @@ func (api *APIServer) handleConvertToChannel(w http.ResponseWriter, r *http.Requ
 				log.Printf("Warning: failed to remove video entry %s during convert-to-channel merge: %v", videoID, err)
 			}
 		}
-		for _, ch := range api.storage.GetChannels() {
-			if ch.ID == channelID {
-				api.sendSuccess(w, ch)
-				return
-			}
+		if ch, ok := api.storage.GetChannel(channelID); ok {
+			api.sendSuccess(w, ch)
+			return
 		}
 		api.sendSuccess(w, map[string]string{"id": channelID})
 		return
@@ -739,6 +729,11 @@ func (api *APIServer) addVideo(w http.ResponseWriter, r *http.Request) {
 		video.AddedDate = time.Now().UTC()
 	}
 
+	if postID := patreonPostID(video.URL); postID != "" {
+		api.addPatreonPost(w, video, postID)
+		return
+	}
+
 	// Generate ID from URL if not provided
 	if video.ID == "" {
 		video.ID = extractYouTubeVideoID(video.URL)
@@ -797,18 +792,7 @@ func (api *APIServer) addVideo(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Use default retention if not specified
-	if video.RetentionDays == 0 {
-		video.RetentionDays = api.config.RetentionDays
-	}
-
-	// Use default format if not specified
-	if video.VideoFormat == "" {
-		video.VideoFormat = api.config.DefaultVideoFormat
-	}
-
-	// Explicit single-video requests should not be blocked by shorts filtering.
-	video.DownloadShorts = true
+	api.applyVideoDefaults(&video)
 
 	// If the uploader's channel is already tracked, this video belongs under
 	// that channel rather than as a standalone individual-video entry. UploaderID
@@ -831,6 +815,79 @@ func (api *APIServer) addVideo(w http.ResponseWriter, r *http.Request) {
 
 	logScopef("video", video.ID, video.Title, "Video added via API: %s", video.Title)
 	api.sendSuccess(w, video)
+}
+
+// applyVideoDefaults fills the settings a new individual video leaves out.
+func (api *APIServer) applyVideoDefaults(video *storage.Video) {
+	if video.RetentionDays == 0 {
+		video.RetentionDays = api.config.RetentionDays
+	}
+	if video.VideoFormat == "" {
+		video.VideoFormat = api.config.DefaultVideoFormat
+	}
+	// Explicit single-video requests should not be blocked by shorts filtering.
+	video.DownloadShorts = true
+}
+
+// addPatreonPost adds the video in a Patreon post, or each of them when there are several.
+// A video goes under its channel when that's tracked, like any other added video.
+func (api *APIServer) addPatreonPost(w http.ResponseWriter, request storage.Video, postID string) {
+	if api.storage.HasVideo(postID) {
+		api.sendSuccess(w, map[string]any{"video_id": postID, "already_tracked": true, "message": "Video is already being tracked"})
+		return
+	}
+	post, err := NewDownloader(api.config).GetPatreonPost(postID)
+	if err != nil {
+		api.sendError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if len(post.Videos) == 0 {
+		message := "This Patreon post has no video"
+		if post.Locked {
+			message = "This Patreon post is locked. Sync or paste cookies from an account that can view it"
+		}
+		api.sendError(w, http.StatusBadRequest, message)
+		return
+	}
+
+	var first any
+	for i := range post.Videos {
+		info := post.Videos[i]
+		video := request
+		video.ID, video.URL = info.ID, storage.VideoURL(info.ID)
+		if video.Title == "" || len(post.Videos) > 1 {
+			video.Title = info.Title
+		}
+		if video.Title == "" {
+			video.Title = info.ID
+		}
+		video.Uploader, video.UploaderID = info.Uploader, info.UploaderID
+		api.applyVideoDefaults(&video)
+
+		result, err := api.trackPatreonVideo(video, &info)
+		if err != nil {
+			api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to add video: %v", err))
+			return
+		}
+		if first == nil {
+			first = result
+		}
+	}
+	api.sendSuccess(w, first)
+}
+
+func (api *APIServer) trackPatreonVideo(video storage.Video, info *VideoInfo) (any, error) {
+	if api.storage.HasVideo(video.ID) {
+		return map[string]any{"video_id": video.ID, "already_tracked": true, "message": "Video is already being tracked"}, nil
+	}
+	if info.ChannelID != "" && api.storage.HasChannel(info.ChannelID) {
+		return api.trackVideoUnderChannel(video, info.ChannelID, info)
+	}
+	if err := api.storage.AddVideo(video); err != nil {
+		return nil, err
+	}
+	logScopef("video", video.ID, video.Title, "Video added via API: %s", video.Title)
+	return video, nil
 }
 
 // resolveCanonicalChannelID returns a canonical (UC...) channel ID for a video, reusing
@@ -864,24 +921,30 @@ func (api *APIServer) resolveCanonicalChannelID(videoURL string, info *VideoInfo
 // already tracked: it registers the video against that channel and downloads it using
 // the channel's quality/format settings, rather than creating a separate individual entry.
 func (api *APIServer) addVideoUnderTrackedChannel(w http.ResponseWriter, video storage.Video, channelID string, fetchedInfo *VideoInfo) {
+	result, err := api.trackVideoUnderChannel(video, channelID, fetchedInfo)
+	if err != nil {
+		api.sendError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	api.sendSuccess(w, result)
+}
+
+func (api *APIServer) trackVideoUnderChannel(video storage.Video, channelID string, fetchedInfo *VideoInfo) (map[string]any, error) {
 	// The video may already be tracked under this channel -- downloaded, or (just as
 	// importantly) pruned, meaning it was deliberately handled once already and must
 	// never be redownloaded (see storage.AddPrunedVideo). Re-pasting a URL the app has
 	// already seen must be a no-op, not a fresh download attempt.
 	if api.storage.IsVideoDownloaded(channelID, video.ID) {
 		logScopef("channel", channelID, channelID, "Manual add-video skipped for %s: already downloaded or pruned under this channel", video.ID)
-		api.sendSuccess(w, map[string]any{"video_id": video.ID, "channel_id": channelID, "already_tracked": true, "message": "Video is already tracked under this channel"})
-		return
+		return map[string]any{"video_id": video.ID, "channel_id": channelID, "already_tracked": true, "message": "Video is already tracked under this channel"}, nil
 	}
 
 	var channelName, quality, format string
-	for _, ch := range api.storage.GetChannels() {
-		if ch.ID == channelID {
-			channelName = ch.Name
-			quality = ch.VideoQuality
-			format = ch.VideoFormat
-			break
-		}
+	if ch, ok := api.storage.GetChannel(channelID); ok {
+		channelID = ch.ID
+		channelName = ch.Name
+		quality = ch.VideoQuality
+		format = ch.VideoFormat
 	}
 
 	publishTime := time.Time{}
@@ -904,8 +967,7 @@ func (api *APIServer) addVideoUnderTrackedChannel(w http.ResponseWriter, video s
 	}
 
 	if err := api.storage.UpsertFeedVideo(channelID, feedVideo); err != nil {
-		api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to add video under channel: %v", err))
-		return
+		return nil, fmt.Errorf("failed to add video under channel: %v", err)
 	}
 
 	disablePruning := video.DisablePruning
@@ -913,8 +975,7 @@ func (api *APIServer) addVideoUnderTrackedChannel(w http.ResponseWriter, video s
 	tracked := ActiveDownload{VideoID: feedVideo.ID, Title: feedVideo.Title, ScopeType: "channel", ScopeID: channelID, ScopeName: channelName, Manual: true}
 	if !downloads.Start(tracked) {
 		logScopef("channel", channelID, channelName, "Video %s added under tracked channel; a download for it is already running", feedVideo.ID)
-		api.sendSuccess(w, map[string]string{"video_id": feedVideo.ID, "channel_id": channelID, "message": "Video added under existing channel (already downloading)"})
-		return
+		return map[string]any{"video_id": feedVideo.ID, "channel_id": channelID, "message": "Video added under existing channel (already downloading)"}, nil
 	}
 	go func() {
 		defer downloads.Finish(feedVideo.ID)
@@ -922,7 +983,7 @@ func (api *APIServer) addVideoUnderTrackedChannel(w http.ResponseWriter, video s
 		result, err := dl.DownloadVideoWithOptions(feedVideo.URL, feedVideo.ID, channelName, quality, format, true, false, downloadOptionsFor(feedVideo.ID))
 		if err != nil {
 			logScopef("channel", channelID, channelName, "Manually added video download failed for %s: %v", feedVideo.ID, err)
-			if setErr := api.storage.SetChannelError(channelID, fmt.Sprintf("Manual add-video download of %q failed: %v", feedVideo.Title, err)); setErr != nil {
+			if setErr := api.storage.SetChannelVideoError(channelID, feedVideo.ID, fmt.Sprintf("Manual add-video download of %q failed: %v", feedVideo.Title, err)); setErr != nil {
 				log.Printf("Failed to set channel error after manual add-video download failure: %v", setErr)
 			}
 			return
@@ -954,7 +1015,7 @@ func (api *APIServer) addVideoUnderTrackedChannel(w http.ResponseWriter, video s
 	}()
 
 	logScopef("channel", channelID, channelName, "Video added via API under tracked channel: %s (%s)", feedVideo.ID, feedVideo.Title)
-	api.sendSuccess(w, map[string]string{"video_id": feedVideo.ID, "channel_id": channelID, "message": "Video added under existing channel"})
+	return map[string]any{"video_id": feedVideo.ID, "channel_id": channelID, "message": "Video added under existing channel"}, nil
 }
 
 // handleVideoByID handles DELETE and PUT for a specific video
@@ -1054,6 +1115,7 @@ func (api *APIServer) getConfig(w http.ResponseWriter, r *http.Request) {
 			"update_interval_seconds":          api.config.YtDlp.UpdateInterval,
 			"cookies_browser":                  api.config.YtDlp.CookiesBrowser,
 			"cookies_file":                     api.config.YtDlp.CookiesFile,
+			"patreon_cookies_file":             api.config.YtDlp.PatreonCookiesFile,
 			"extractor_sleep_interval_seconds": api.config.YtDlp.ExtractorSleepInterval,
 			"download_throughput_limit":        api.config.YtDlp.DownloadThroughputLimit,
 			"restrict_filenames":               api.config.YtDlp.RestrictFilenames,
@@ -1064,6 +1126,7 @@ func (api *APIServer) getConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	api.config.RLock()
 	configData["subtitles"] = api.config.Subtitles
+	configData["import_files"] = api.config.ImportFiles
 	api.config.RUnlock()
 	api.sendSuccess(w, configData)
 }
@@ -1085,6 +1148,11 @@ func (api *APIServer) updateConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if val, ok := updates["disable_pruning"].(bool); ok {
 		api.config.DisablePruning = val
+	}
+	if val, ok := updates["import_files"].(bool); ok {
+		api.config.Lock()
+		api.config.ImportFiles = val
+		api.config.Unlock()
 	}
 	if val, ok := updates["download_dir"].(string); ok {
 		api.config.DownloadDir = val
@@ -1128,6 +1196,9 @@ func (api *APIServer) updateConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if val, ok := ytDlpRaw["cookies_file"].(string); ok {
 			api.config.YtDlp.CookiesFile = val
+		}
+		if val, ok := ytDlpRaw["patreon_cookies_file"].(string); ok {
+			api.config.YtDlp.PatreonCookiesFile = val
 		}
 		if val, ok := ytDlpRaw["extractor_sleep_interval_seconds"].(string); ok {
 			api.config.YtDlp.ExtractorSleepInterval = val
@@ -1214,7 +1285,8 @@ func (api *APIServer) updateConfig(w http.ResponseWriter, r *http.Request) {
 	api.sendSuccess(w, map[string]string{"message": "Configuration updated and reloaded"})
 }
 
-// handleCookies handles POST requests to save Netscape format cookies
+// handleCookies handles POST requests to save Netscape format cookies. Cookies are stored
+// per site, and only the sites present in the request are replaced.
 func (api *APIServer) handleCookies(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		api.sendError(w, http.StatusMethodNotAllowed, "Method not allowed")
@@ -1224,6 +1296,7 @@ func (api *APIServer) handleCookies(w http.ResponseWriter, r *http.Request) {
 	type cookieRequest struct {
 		CookieText string `json:"cookie_text"`
 		Source     string `json:"source"` // who pushed the cookies, e.g. "Firefox extension"
+		Site       string `json:"site"`   // optional: save only this site's cookies
 	}
 
 	var req cookieRequest
@@ -1232,85 +1305,128 @@ func (api *APIServer) handleCookies(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Save cookies to data/cookies.txt
-	cookiePath := "data/cookies.txt"
-	if err := os.WriteFile(cookiePath, []byte(req.CookieText), 0644); err != nil {
-		api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to save cookies: %v", err))
-		return
-	}
-
 	source := strings.TrimSpace(req.Source)
 	if source == "" {
 		source = cookiesSourceWebUI
 	}
-	api.recordCookiesUpdate(time.Now(), source)
 
-	// Update config to use the cookies file
-	api.config.Lock()
-	api.config.YtDlp.CookiesBrowser = ""
-	api.config.YtDlp.CookiesFile = "data/cookies.txt"
-	api.config.Unlock()
+	parts := splitCookiesBySite(req.CookieText)
+	if req.Site != "" {
+		if !slices.Contains(cookieSites, req.Site) {
+			api.sendError(w, http.StatusBadRequest, fmt.Sprintf("Unknown site %q", req.Site))
+			return
+		}
+		text := parts[req.Site]
+		if !hasCookieLines(text) {
+			api.sendError(w, http.StatusBadRequest, fmt.Sprintf("No %s cookies found in that text. Paste them in Netscape format", siteLabel(req.Site)))
+			return
+		}
+		parts = map[string]string{req.Site: text}
+	}
+	saved := []string{}
+	for _, site := range cookieSites {
+		text, ok := parts[site]
+		if !ok {
+			continue
+		}
+		path, err := writeCookiesFile(site, text)
+		if err != nil {
+			api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to save cookies: %v", err))
+			return
+		}
+		api.config.Lock()
+		if site == sitePatreon {
+			api.config.YtDlp.PatreonCookiesFile = path
+		} else {
+			api.config.YtDlp.CookiesBrowser = ""
+			api.config.YtDlp.CookiesFile = path
+		}
+		api.config.Unlock()
+		api.recordCookiesUpdate(site, time.Now(), source)
+		channelListingMemory.retryUnavailable(site)
+		saved = append(saved, site)
+	}
 
 	// Save config to disk
 	if err := api.config.Save("data/config.json"); err != nil {
 		log.Printf("Warning: Failed to save config: %v", err)
 	}
 
-	api.sendSuccess(w, map[string]string{"message": "Cookies saved successfully"})
+	api.sendSuccess(w, map[string]any{"message": "Cookies saved successfully", "sites": saved})
 }
 
-// handleClearCookies handles POST requests to clear all cookies
+// handleClearCookies handles POST requests to clear cookies: one site's when the body
+// names it ({"site": "patreon"}), otherwise every site's.
 func (api *APIServer) handleClearCookies(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		api.sendError(w, http.StatusMethodNotAllowed, "Method not allowed")
 		return
 	}
 
-	// Clear cookies file
-	cookiePath := "data/cookies.txt"
-	if err := os.WriteFile(cookiePath, []byte("# Netscape HTTP Cookie File\n# Cookies cleared\n"), 0644); err != nil {
-		api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to clear cookies: %v", err))
+	var req struct {
+		Site string `json:"site"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		api.sendError(w, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
 		return
 	}
+	sites := cookieSites
+	if req.Site != "" {
+		if !slices.Contains(cookieSites, req.Site) {
+			api.sendError(w, http.StatusBadRequest, fmt.Sprintf("Unknown site %q", req.Site))
+			return
+		}
+		sites = []string{req.Site}
+	}
 
-	// Update config to disable cookies
-	api.config.Lock()
-	api.config.YtDlp.CookiesBrowser = ""
-	api.config.YtDlp.CookiesFile = ""
-	api.config.Unlock()
+	for _, site := range sites {
+		if _, err := writeCookiesFile(site, netscapeCookieHeader+"# Cookies cleared\n"); err != nil {
+			api.sendError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to clear cookies: %v", err))
+			return
+		}
+		api.config.Lock()
+		if site == sitePatreon {
+			api.config.YtDlp.PatreonCookiesFile = ""
+		} else {
+			api.config.YtDlp.CookiesBrowser = ""
+			api.config.YtDlp.CookiesFile = ""
+		}
+		api.config.Unlock()
+		api.recordCookiesUpdate(site, time.Time{}, "")
+	}
 
 	// Save config to disk
 	if err := api.config.Save("data/config.json"); err != nil {
 		log.Printf("Warning: Failed to save config: %v", err)
 	}
 
-	api.recordCookiesUpdate(time.Time{}, "")
-
 	api.sendSuccess(w, map[string]string{"message": "Cookies cleared successfully"})
 }
 
-// recordCookiesUpdate remembers when and by whom the cookies file was last written, so the
-// UI can show whether a browser extension is keeping it fresh. A zero time clears it.
-func (api *APIServer) recordCookiesUpdate(at time.Time, source string) {
+// recordCookiesUpdate remembers when and by whom a site's cookies were last written, so the
+// UI can show whether a browser extension is keeping them fresh. A zero time clears it.
+func (api *APIServer) recordCookiesUpdate(site string, at time.Time, source string) {
 	api.cookiesMu.Lock()
 	defer api.cookiesMu.Unlock()
-	api.cookiesUpdatedAt = at
-	api.cookiesUpdatedBy = source
+	if api.cookiesUpdates == nil {
+		api.cookiesUpdates = map[string]cookiesUpdateInfo{}
+	}
+	api.cookiesUpdates[site] = cookiesUpdateInfo{at: at, source: source}
 }
 
-// cookiesUpdate returns the last recorded cookies write. Before anything is pushed in this
-// process (e.g. right after a restart) it falls back to the cookies file's mtime with an
-// unknown source.
-func (api *APIServer) cookiesUpdate() (time.Time, string) {
+// cookiesUpdate returns a site's last recorded cookies write. Before anything is pushed in
+// this process (e.g. right after a restart) it falls back to the cookies file's mtime with
+// an unknown source.
+func (api *APIServer) cookiesUpdate(site string) (time.Time, string) {
 	api.cookiesMu.Lock()
-	at, source := api.cookiesUpdatedAt, api.cookiesUpdatedBy
+	update := api.cookiesUpdates[site]
 	api.cookiesMu.Unlock()
-	if !at.IsZero() {
-		return at, source
+	if !update.at.IsZero() {
+		return update.at, update.source
 	}
 
 	api.config.RLock()
-	cookiesFile := api.config.YtDlp.CookiesFile
+	cookiesFile := api.config.cookiesFileFor(site)
 	api.config.RUnlock()
 	if cookiesFile == "" {
 		return time.Time{}, ""
@@ -1332,9 +1448,12 @@ func (api *APIServer) handlePing(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	api.sendSuccess(w, map[string]string{
+	api.sendSuccess(w, map[string]any{
 		"app":              "ytdm",
 		"app_commit_short": getShortAppCommit(),
+		// Sites whose cookies are stored separately. Older servers don't send this and
+		// would overwrite the YouTube cookies with another site's.
+		"cookie_sites": cookieSites,
 	})
 }
 
@@ -1364,12 +1483,18 @@ func (api *APIServer) handleStatus(w http.ResponseWriter, r *http.Request) {
 		status["database_warning"] = w
 	}
 
-	cookiesAt, cookiesBy := api.cookiesUpdate()
-	status["cookies_updated_at"] = ""
-	if !cookiesAt.IsZero() {
-		status["cookies_updated_at"] = cookiesAt.Format(time.RFC3339)
+	cookies := map[string]map[string]string{}
+	for _, site := range cookieSites {
+		at, by := api.cookiesUpdate(site)
+		cookies[site] = map[string]string{"updated_at": "", "updated_by": by}
+		if !at.IsZero() {
+			cookies[site]["updated_at"] = at.Format(time.RFC3339)
+		}
 	}
-	status["cookies_updated_by"] = cookiesBy
+	status["cookies"] = cookies
+	// The YouTube cookies' fields, from before cookies were tracked per site.
+	status["cookies_updated_at"] = cookies[siteYouTube]["updated_at"]
+	status["cookies_updated_by"] = cookies[siteYouTube]["updated_by"]
 
 	api.sendSuccess(w, status)
 }

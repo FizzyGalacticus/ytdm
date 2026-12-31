@@ -7,8 +7,11 @@ const ext = globalThis.browser ?? globalThis.chrome;
 const SYNC_ALARM = 'ytdm-sync';
 const SYNC_SOON_ALARM = 'ytdm-sync-soon';
 const MIN_INTERVAL_MINUTES = 1;
-const DEFAULT_SETTINGS = { serverUrl: '', intervalMinutes: 30, enabled: true, showYouTubeButton: true };
+const DEFAULT_SETTINGS = { serverUrl: '', intervalMinutes: 30, enabled: true, syncPatreon: false, showYouTubeButton: true };
 const YOUTUBE_ORIGINS = ['*://*.youtube.com/*'];
+// Firefox refuses to request *:// unless the manifest has it in one pattern, and
+// optional_host_permissions lists http and https separately.
+const PATREON_ORIGINS = ['http://*.patreon.com/*', 'https://*.patreon.com/*'];
 const SOURCE = `${globalThis.navigator?.userAgent.includes('Firefox') ? 'Firefox' : 'Chrome'} extension`;
 
 // Cookies YouTube only sets for a signed-in session. Their presence gates a push (so signing
@@ -27,6 +30,31 @@ const AUTH_COOKIE_NAMES = [
     '__Secure-1PSIDTS',
     '__Secure-3PSIDTS',
 ];
+
+// Sites whose cookies are synced. authCookieNames play the same role as for YouTube above.
+// YouTube keeps the storage keys it had before other sites were supported.
+const SITES = [
+    {
+        key: 'youtube',
+        label: 'YouTube',
+        domain: 'youtube.com',
+        origins: YOUTUBE_ORIGINS,
+        authCookieNames: AUTH_COOKIE_NAMES,
+        hashKey: 'lastPushedHash',
+        pushedAtKey: 'lastPushedAt',
+    },
+    {
+        key: 'patreon',
+        label: 'Patreon',
+        domain: 'patreon.com',
+        origins: PATREON_ORIGINS,
+        authCookieNames: ['session_id'],
+        hashKey: 'lastPushedHashPatreon',
+        pushedAtKey: 'lastPushedAtPatreon',
+    },
+];
+
+const enabledSites = ({ syncPatreon }) => SITES.filter(({ key }) => key === 'youtube' || syncPatreon);
 
 const VIDEO_ID_PATTERN = /^[\w-]{11}$/;
 
@@ -86,9 +114,9 @@ const toNetscape = (cookies) => {
     return text;
 };
 
-const getYouTubeCookies = async () => {
+const getSiteCookies = async (domain) => {
     try {
-        return await ext.cookies.getAll({ domain: 'youtube.com' });
+        return await ext.cookies.getAll({ domain });
     } catch (err) {
         // Firefox with first-party isolation refuses getAll without firstPartyDomain (null
         // means any). Chrome rejects the unknown key, so it's only sent on this retry.
@@ -96,7 +124,7 @@ const getYouTubeCookies = async () => {
             throw err;
         }
 
-        return ext.cookies.getAll({ domain: 'youtube.com', firstPartyDomain: null });
+        return ext.cookies.getAll({ domain, firstPartyDomain: null });
     }
 };
 
@@ -139,41 +167,87 @@ const pushCookies = async (serverUrl, cookieText) => {
     }
 };
 
-// Never rejects: the outcome is stored as lastSync (and returned) for the popup/options page.
-// Automatic syncs only push when the cookies differ from the last successful push; the hash
-// covers the server URL too, so pointing at a new server counts as a change. force is for
-// the "Sync now" buttons, e.g. to restore cookies someone cleared on the server.
-const syncCookies = async ({ force = false } = {}) => {
+// A server from before cookies were stored per site would replace its YouTube cookies with
+// whatever is pushed, so other sites are only pushed to a server that lists them.
+const serverSupportsSite = async (serverUrl, siteKey) => {
+    if (siteKey === 'youtube') {
+        return true;
+    }
+
+    let response;
     try {
-        const { serverUrl } = await getSettings();
-        if (!serverUrl) {
-            return recordSync(false, 'No ytdm server configured');
+        response = await fetch(`${serverUrl}/api/ping`);
+    } catch (err) {
+        throw new Error(`Could not reach ${serverUrl}`, { cause: err });
+    }
+    const { data } = await response.json();
+
+    return Boolean(data?.cookie_sites?.includes(siteKey));
+};
+
+// Pushes one site's cookies if they differ from its last successful push; the hash covers
+// the server URL too, so pointing at a new server counts as a change. Never rejects, so one
+// site's failure doesn't stop the others.
+const syncSite = async (site, serverUrl, force) => {
+    const { key, label, domain, origins, authCookieNames, hashKey, pushedAtKey } = site;
+    try {
+        if (key !== 'youtube' && !(await ext.permissions.contains({ origins }))) {
+            return { ok: false, message: `Access to ${domain} hasn't been granted; save the settings again` };
         }
 
-        const [hasServerAccess, cookies] = await Promise.all([
-            ext.permissions.contains({ origins: [serverOriginPattern(serverUrl)] }),
-            getYouTubeCookies(),
-        ]);
-        if (!hasServerAccess) {
-            return recordSync(false, `Access to ${serverUrl} hasn't been granted; save the server again in settings`);
-        }
-        if (!cookies.some((cookie) => AUTH_COOKIE_NAMES.includes(cookie.name))) {
-            return recordSync(false, 'Not signed in to YouTube; left the server cookies alone');
+        const cookies = await getSiteCookies(domain);
+        if (!cookies.some((cookie) => authCookieNames.includes(cookie.name))) {
+            return { ok: false, message: `Not signed in to ${label}; left the server cookies alone` };
         }
 
         const cookieText = toNetscape(cookies);
-        const [hash, { lastPushedHash, lastPushedAt }] = await Promise.all([
+        const [hash, pushed] = await Promise.all([
             sha256(`${serverUrl}\n${cookieText}`),
-            ext.storage.local.get(['lastPushedHash', 'lastPushedAt']),
+            ext.storage.local.get([hashKey, pushedAtKey]),
         ]);
-        if (!force && hash === lastPushedHash) {
-            return recordSync(true, `Cookies unchanged since the last push (${new Date(lastPushedAt).toLocaleString()})`);
+        if (!force && hash === pushed[hashKey]) {
+            return { ok: true, message: `Cookies unchanged since the last push (${new Date(pushed[pushedAtKey]).toLocaleString()})` };
+        }
+
+        if (!(await serverSupportsSite(serverUrl, key))) {
+            return { ok: false, message: `This ytdm server is too old for ${label} cookies; update it` };
         }
 
         await pushCookies(serverUrl, cookieText);
-        await ext.storage.local.set({ lastPushedHash: hash, lastPushedAt: Date.now() });
+        await ext.storage.local.set({ [hashKey]: hash, [pushedAtKey]: Date.now() });
 
-        return recordSync(true, `Pushed ${cookies.length} cookies to ${serverUrl}`);
+        return { ok: true, message: `Pushed ${cookies.length} cookies to ${serverUrl}` };
+    } catch (err) {
+        console.error(`ytdm ${label} cookie sync failed`, err);
+
+        return { ok: false, message: err.message };
+    }
+};
+
+// Never rejects: the outcome is stored as lastSync (and returned) for the popup/options page.
+// Automatic syncs only push cookies that changed. force is for the "Sync now" buttons, e.g.
+// to restore cookies someone cleared on the server.
+const syncCookies = async ({ force = false } = {}) => {
+    try {
+        const settings = await getSettings();
+        const { serverUrl } = settings;
+        if (!serverUrl) {
+            return recordSync(false, 'No ytdm server configured');
+        }
+        if (!(await ext.permissions.contains({ origins: [serverOriginPattern(serverUrl)] }))) {
+            return recordSync(false, `Access to ${serverUrl} hasn't been granted; save the server again in settings`);
+        }
+
+        const sites = enabledSites(settings);
+        const results = [];
+        for (const site of sites) {
+            results.push(await syncSite(site, serverUrl, force));
+        }
+        const message = sites.length === 1
+            ? results[0].message
+            : results.map((result, i) => `${sites[i].label}: ${result.message}`).join(' · ');
+
+        return recordSync(results.every(({ ok }) => ok), message);
     } catch (err) {
         console.error('ytdm cookie sync failed', err);
 

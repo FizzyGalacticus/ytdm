@@ -71,6 +71,7 @@ func updateYtDlp(ytDlpPath string) {
 
 	// The binary may have changed; pick up the new version on the next status request.
 	ytDlpVersion.invalidate()
+	jsRuntimeSupport.Delete(ytDlpPath)
 
 	output := stdout.String()
 	if output != "" {

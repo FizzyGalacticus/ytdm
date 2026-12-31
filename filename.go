@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"ytdm/storage"
 )
 
 // nonAlphanumericRe matches any character that is not an ASCII letter or digit.
@@ -189,7 +191,7 @@ func listFileNames(dir string) map[string]bool {
 func renameNewDownloadFiles(channelDir, videoID, stem string, existing map[string]bool) error {
 	var firstErr error
 	for name := range listFileNames(channelDir) {
-		if existing[name] || !strings.Contains(name, videoID) {
+		if existing[name] || !storage.FileNameHasVideoID(name, videoID) {
 			continue
 		}
 
@@ -241,7 +243,7 @@ func (d *Downloader) normalizeDownloadedFilenames(channelDir, videoID string) er
 		}
 
 		oldName := entry.Name()
-		if !strings.Contains(oldName, videoID) {
+		if !storage.FileNameHasVideoID(oldName, videoID) {
 			continue
 		}
 

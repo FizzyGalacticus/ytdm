@@ -574,6 +574,16 @@ func TestBuildFormatString(t *testing.T) {
 	}
 }
 
+// Sites that only offer combined formats must get the height limit too.
+func TestBuildFormatStringLimitsCombinedFormats(t *testing.T) {
+	d := NewDownloader(DefaultConfig())
+	for _, format := range []string{"mp4", "webm"} {
+		if got := d.buildFormatString("480", format); !strings.HasSuffix(got, "+bestaudio/best[height<=480]/best") {
+			t.Errorf("%s: %q", format, got)
+		}
+	}
+}
+
 // TestBuildFormatStringUsesConfigDefaults verifies that an empty per-channel/per-video
 // quality or format falls back to the global config values, not yt-dlp's own defaults.
 func TestBuildFormatStringUsesConfigDefaults(t *testing.T) {

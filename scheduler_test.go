@@ -545,33 +545,28 @@ func TestCheckAndQueueChannelReturnsFalseWhenMissing(t *testing.T) {
 func TestChannelNeedsInitialBacklogScan(t *testing.T) {
 	tests := []struct {
 		name string
-		ch   storage.Channel
+		link storage.ChannelLink
 		want bool
 	}{
 		{
 			name: "never scanned",
-			ch:   storage.Channel{},
+			link: storage.ChannelLink{},
 			want: true,
 		},
 		{
-			name: "backlog scan succeeded, still has tracked history",
-			ch:   storage.Channel{BacklogScanComplete: true, DownloadedVideos: []storage.DownloadedVideo{{ID: "a"}}},
-			want: false,
-		},
-		{
-			name: "backlog scan succeeded, but downloaded/pruned lists have since emptied out",
-			ch:   storage.Channel{BacklogScanComplete: true, DownloadedVideos: nil, PrunedVideos: nil},
+			name: "backlog scan succeeded",
+			link: storage.ChannelLink{BacklogScanComplete: true},
 			want: false,
 		},
 		{
 			name: "first scan attempt failed: LastChecked stamped but backlog scan never succeeded",
-			ch:   storage.Channel{LastChecked: time.Now(), BacklogScanComplete: false},
+			link: storage.ChannelLink{LastChecked: time.Now(), BacklogScanComplete: false},
 			want: true,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := channelNeedsInitialBacklogScan(tt.ch); got != tt.want {
+			if got := channelNeedsInitialBacklogScan(tt.link); got != tt.want {
 				t.Errorf("channelNeedsInitialBacklogScan() = %v, want %v", got, tt.want)
 			}
 		})

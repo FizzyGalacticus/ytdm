@@ -115,6 +115,7 @@ type importVideoRow struct {
 	disablePruning     bool
 	isShort            bool
 	manualDownloadOnly bool
+	duration           int
 	url                string
 	lastError          string
 	lastErrorTime      time.Time
@@ -126,11 +127,11 @@ func insertVideoRow(tx *dbTx, row importVideoRow) (int64, error) {
 	var videoPK int64
 	if err := tx.QueryRow(`INSERT INTO videos (
 		title, publish_date, added_at, last_checked, disable_pruning, status, download_date,
-		is_short, manual_download_only, last_error, last_error_time
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		is_short, manual_download_only, last_error, last_error_time, primary_source_id, duration
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 		row.title, timeToNull(row.publishDate), timeToNull(row.addedAt), timeToNull(row.lastChecked),
 		row.disablePruning, row.status, timeToNull(row.downloadDate), row.isShort,
-		row.manualDownloadOnly, row.lastError, timeToNull(row.lastErrorTime)).Scan(&videoPK); err != nil {
+		row.manualDownloadOnly, row.lastError, timeToNull(row.lastErrorTime), sourceIDFor(row.sourceVideoID), row.duration).Scan(&videoPK); err != nil {
 		return 0, err
 	}
 
@@ -140,7 +141,7 @@ func insertVideoRow(tx *dbTx, row importVideoRow) (int64, error) {
 	}
 	if _, err := tx.Exec(`INSERT INTO video_sources (video_id, source_id, source_video_id, url, uploader_name, uploader_source_channel_id)
 		VALUES (?, ?, ?, ?, ?, ?)`,
-		videoPK, sourceYouTube, row.sourceVideoID, url, row.uploaderName, row.uploaderSourceID); err != nil {
+		videoPK, sourceIDFor(row.sourceVideoID), row.sourceVideoID, url, row.uploaderName, row.uploaderSourceID); err != nil {
 		return 0, err
 	}
 	return videoPK, nil
@@ -149,20 +150,19 @@ func insertVideoRow(tx *dbTx, row importVideoRow) (int64, error) {
 func importChannel(tx *dbTx, ch Channel) error {
 	var channelPK int64
 	if err := tx.QueryRow(`INSERT INTO channels (
-		name, last_checked, retention_days, disable_pruning, cutoff_date, video_quality,
-		video_format, download_shorts, skip_auto_download, last_error, last_error_time,
-		thumbnail_url, backlog_scan_complete, disable_notifications
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
-		ch.Name, timeToNull(ch.LastChecked), ch.RetentionDays, ch.DisablePruning,
+		name, retention_days, disable_pruning, cutoff_date, video_quality,
+		video_format, download_shorts, skip_auto_download, thumbnail_url, disable_notifications, prefer_patreon
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		ch.Name, ch.RetentionDays, ch.DisablePruning,
 		timeToNull(ch.CutoffDate), ch.VideoQuality, ch.VideoFormat, ch.DownloadShorts,
-		ch.SkipAutoDownload, ch.LastError, timeToNull(ch.LastErrorTime), ch.ThumbnailURL,
-		ch.BacklogScanComplete, ch.DisableNotifications).Scan(&channelPK); err != nil {
+		ch.SkipAutoDownload, ch.ThumbnailURL, ch.DisableNotifications, ch.PreferPatreon).Scan(&channelPK); err != nil {
 		return err
 	}
 
-	if _, err := tx.Exec(`INSERT INTO channel_sources (channel_id, source_id, source_channel_id, url)
-		VALUES (?, ?, ?, ?)`, channelPK, sourceYouTube, ch.ID, ch.URL); err != nil {
-		return err
+	for _, link := range ch.linksOrOwn() {
+		if err := insertChannelLink(tx, channelPK, link); err != nil {
+			return err
+		}
 	}
 
 	for _, dv := range ch.DownloadedVideos {
@@ -176,7 +176,7 @@ func importChannel(tx *dbTx, ch Channel) error {
 	for _, fv := range ch.FeedVideos {
 		if _, err := insertChannelVideo(tx, channelPK, importVideoRow{
 			sourceVideoID: fv.ID, title: fv.Title, publishDate: fv.PublishedAt, status: "pending",
-			addedAt: fv.AddedAt, isShort: fv.IsShort, manualDownloadOnly: fv.ManualDownloadOnly, url: fv.URL,
+			addedAt: fv.AddedAt, isShort: fv.IsShort, manualDownloadOnly: fv.ManualDownloadOnly, url: fv.URL, duration: fv.Duration,
 		}); err != nil {
 			return fmt.Errorf("feed video %s: %w", fv.ID, err)
 		}
@@ -368,7 +368,7 @@ func validateImport(tx *dbTx, legacy StorageData) error {
 
 	// Every legacy video ID -- across every list it could have come from, using the same
 	// ID each one actually resolves to at insert time -- must resolve to a video row
-	// afterward. A ubiquitous "youtube" per-video source ID also collapses across lists
+	// afterward. A per-video source ID also collapses across lists
 	// naturally (a video tracked as both a channel's own downloaded/feed/pruned entry
 	// and, redundantly, as a standalone entry share one row by design), so this only
 	// flags IDs that are missing altogether -- genuinely dropped data -- not intentional

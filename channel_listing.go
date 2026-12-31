@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"ytdm/storage"
 )
 
 // Channel discovery fallback for when YouTube's RSS feed is unavailable (it has been
@@ -35,6 +37,7 @@ type flatListingEntry struct {
 	URL          string             `json:"url"`
 	Availability string             `json:"availability"`
 	LiveStatus   string             `json:"live_status"`
+	Duration     float64            `json:"duration"`
 	Entries      []flatListingEntry `json:"entries"`
 }
 
@@ -70,11 +73,13 @@ type listingMemory struct {
 	mu               sync.Mutex
 	outsideWindow    map[string]time.Time
 	unavailableUntil map[string]time.Time
+	locked           map[string]bool // unavailable Patreon posts that need (better) access
 }
 
 var channelListingMemory = &listingMemory{
 	outsideWindow:    map[string]time.Time{},
 	unavailableUntil: map[string]time.Time{},
+	locked:           map[string]bool{},
 }
 
 func (m *listingMemory) knownDate(videoID string) (time.Time, bool) {
@@ -107,6 +112,31 @@ func (m *listingMemory) rememberUnavailable(videoID string, now time.Time) {
 	m.unavailableUntil[videoID] = now.Add(unavailableVideoRetryAfter)
 }
 
+func (m *listingMemory) rememberLocked(postID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.locked[postID] = true
+}
+
+func (m *listingMemory) isLocked(postID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.locked[postID]
+}
+
+// retryUnavailable forgets which of a source's videos couldn't be extracted, so new
+// cookies are tried on them right away.
+func (m *listingMemory) retryUnavailable(source string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id := range m.unavailableUntil {
+		if storage.SourceForID(id) == source {
+			delete(m.unavailableUntil, id)
+			delete(m.locked, id)
+		}
+	}
+}
+
 // GetChannelVideosFromListing discovers a channel's videos published after since, from
 // a flat listing of channelURL. pending holds videos already discovered but not yet
 // downloaded; they are returned from storage without extraction so they keep getting
@@ -133,9 +163,7 @@ func (d *Downloader) getChannelVideosFromListing(memory *listingMemory, now time
 		return nil, stats, fmt.Errorf("failed to parse channel listing: %v", err)
 	}
 
-	d.config.RLock()
-	hasCookies := d.config.YtDlp.CookiesBrowser != "" || d.config.YtDlp.CookiesFile != ""
-	d.config.RUnlock()
+	hasCookies := d.hasCookiesFor(siteForURL(channelURL))
 
 	var videos []VideoInfo
 	seen := map[string]bool{}

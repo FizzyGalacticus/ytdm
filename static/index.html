@@ -177,7 +177,7 @@
                                     <input type="text" class="form-control" id="channelName" placeholder="Channel Name" required>
                                 </div>
                                 <div class="col-md-4">
-                                    <input type="url" class="form-control" id="channelURL" placeholder="Channel URL" required>
+                                    <input type="url" class="form-control" id="channelURL" placeholder="YouTube channel URL">
                                 </div>
                                 <div class="col-md-2">
                                     <input type="number" class="form-control" id="channelRetention" placeholder="Retention (days)" min="1">
@@ -197,6 +197,10 @@
                                 </div>
                             </div>
                             <div class="row g-3 mt-2">
+                                <div class="col-md-6">
+                                    <input type="url" class="form-control" id="channelPatreonURL" placeholder="Patreon page URL">
+                                    <small class="text-muted">Optional. With both links, the channel's YouTube and Patreon videos are stored together</small>
+                                </div>
                                 <div class="col-md-3">
                                     <input type="date" class="form-control" id="channelCutoffDate" placeholder="Cutoff Date">
                                     <small class="text-muted">Cutoff Date (optional)</small>
@@ -244,6 +248,26 @@
                                 </div>
                             </div>
                         </form>
+                    </div>
+                </div>
+
+                <div class="card mb-3 d-none" id="duplicatesCard">
+                    <div class="card-body">
+                        <h5 class="card-title mb-1">Possible Duplicates</h5>
+                        <p class="small text-muted mb-2">ytdm keeps the better copy when it's certain two are the same video. It isn't for these, so both are kept until you choose.</p>
+                        <div id="duplicatesList"></div>
+                        <div id="fileDuplicatesList"></div>
+                    </div>
+                </div>
+
+                <div class="card mb-3 d-none" id="importsCard">
+                    <div class="card-body">
+                        <div class="d-flex justify-content-between align-items-center mb-1">
+                            <h5 class="card-title mb-0">Files to Import</h5>
+                            <button type="button" class="btn btn-sm btn-outline-secondary scan-imports-btn"><i class="bi bi-arrow-clockwise"></i> Check again</button>
+                        </div>
+                        <p class="small text-muted mb-2">ytdm found these videos in your channel folders but isn't sure what they are. Choose the matching video, or delete the file. Nothing happens to a file until you decide.</p>
+                        <div id="importsList"></div>
                     </div>
                 </div>
 
@@ -427,6 +451,14 @@
                                         <label class="form-check-label" for="disablePruning">Disable all pruning globally</label>
                                     </div>
                                 </div>
+                                <div class="col-12">
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="checkbox" id="importFiles">
+                                        <label class="form-check-label" for="importFiles">Import videos already in channel folders</label>
+                                    </div>
+                                    <small class="text-muted">Videos you added by hand are matched, renamed, and managed like downloads, including the channel's retention, which counts from the import.</small>
+                                    <button type="button" class="btn btn-sm btn-outline-secondary mt-1 scan-imports-btn"><i class="bi bi-search"></i> Look for files now</button>
+                                </div>
 
                                 <!-- General settings -->
                                 <div class="col-md-6">
@@ -548,7 +580,7 @@
                                                 <div class="col-12">
                                                     <div class="alert alert-info mb-0">
                                                         <strong>Cookies (Optional)</strong><br>
-                                                        <small>Use cookies to bypass YouTube's "sign in to confirm you're not a bot" errors.</small>
+                                                        <small>Use cookies to bypass YouTube's "sign in to confirm you're not a bot" errors, and to download posts from the Patreon creators you support. Each site's cookies are stored separately.</small>
                                                     </div>
                                                 </div>
                                                 <div class="col-md-6">
@@ -561,17 +593,30 @@
                                                     <small class="text-muted">Extract cookies from your browser</small>
                                                 </div>
                                                 <div class="col-12">
-                                                    <label for="cookiesPaste" class="form-label">Or Paste Cookies (Netscape Format)</label>
-                                                    <textarea class="form-control" id="cookiesPaste" rows="6" placeholder="# Netscape HTTP Cookie File&#10;# Paste your cookies here...&#10;.youtube.com	TRUE	/	TRUE	1800000000	COOKIE_NAME	cookie_value"></textarea>
-                                                    <small class="text-muted">Paste the contents of a Netscape format cookies file</small>
-                                                    <div class="mt-2">
-                                                        <button type="button" class="btn btn-sm btn-secondary" id="saveCookiesBtn"><i class="bi bi-save"></i> Save Pasted Cookies</button>
-                                                        <button type="button" class="btn btn-sm btn-danger" id="clearCookiesBtn"><i class="bi bi-trash"></i> Clear All Cookies</button>
+                                                    <p class="mb-2">Or Paste Cookies (Netscape Format)</p>
+                                                    <div class="row g-3">
+                                                        <div class="col-md-6">
+                                                            <label for="cookiesPaste-youtube" class="form-label">YouTube Cookies</label>
+                                                            <textarea class="form-control" id="cookiesPaste-youtube" rows="6" spellcheck="false" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com	TRUE	/	TRUE	1800000000	COOKIE_NAME	cookie_value"></textarea>
+                                                            <div class="mt-2">
+                                                                <button type="button" class="btn btn-sm btn-secondary save-cookies-btn" data-site="youtube"><i class="bi bi-save"></i> Save YouTube Cookies</button>
+                                                                <button type="button" class="btn btn-sm btn-danger clear-cookies-btn" data-site="youtube"><i class="bi bi-trash"></i> Clear</button>
+                                                            </div>
+                                                        </div>
+                                                        <div class="col-md-6">
+                                                            <label for="cookiesPaste-patreon" class="form-label">Patreon Cookies</label>
+                                                            <textarea class="form-control" id="cookiesPaste-patreon" rows="6" spellcheck="false" placeholder="# Netscape HTTP Cookie File&#10;.patreon.com	TRUE	/	TRUE	1800000000	session_id	cookie_value"></textarea>
+                                                            <div class="mt-2">
+                                                                <button type="button" class="btn btn-sm btn-secondary save-cookies-btn" data-site="patreon"><i class="bi bi-save"></i> Save Patreon Cookies</button>
+                                                                <button type="button" class="btn btn-sm btn-danger clear-cookies-btn" data-site="patreon"><i class="bi bi-trash"></i> Clear</button>
+                                                            </div>
+                                                        </div>
                                                     </div>
+                                                    <small class="text-muted">Paste the contents of a cookies file. Each box only saves its own site's cookies, so a full export works in either.</small>
                                                 </div>
                                                 <div class="col-12">
                                                     <label class="form-label">Or Sync Automatically With The Browser Extension</label>
-                                                    <p class="mb-2"><small>The ytdm Cookie Sync extension pushes your YouTube cookies here in the background, so they never go stale, and adds an <strong>Add to ytdm</strong> button on YouTube.
+                                                    <p class="mb-2"><small>The ytdm Cookie Sync extension pushes your YouTube (and optionally Patreon) cookies here in the background, so they never go stale, and adds an <strong>Add to ytdm</strong> button on YouTube.
                                                         <span id="extensionVersion" class="text-muted"></span></small></p>
                                                     <div class="d-flex flex-wrap gap-2 mb-2">
                                                         <a class="btn btn-sm btn-outline-primary" id="extensionFirefoxBtn" href="/extension/ytdm-cookie-sync-firefox.xpi"><i class="bi bi-browser-firefox"></i> Install for Firefox</a>
@@ -602,7 +647,7 @@
                                                     </details>
                                                     <p class="mb-1"><small>After installing, the extension's settings page opens and looks for this server. Pick it, or enter the address below, and approve the permission prompt.</small></p>
                                                     <p class="mb-1"><small>Server address for the extension: <code id="extensionServerUrl"></code></small></p>
-                                                    <p class="mb-0"><small>Cookies last updated: <span id="cookiesLastUpdated">never</span></small></p>
+                                                    <p class="mb-0"><small>Cookies last updated: YouTube <span id="cookiesLastUpdated">never</span>, Patreon <span id="patreonCookiesLastUpdated">never</span></small></p>
                                                 </div>
 
                                             </div>
@@ -728,6 +773,21 @@
                             <small class="text-muted">Cannot be changed</small>
                         </div>
                         <div class="mb-3">
+                            <label class="form-label" for="editChannelLinkURL">Links</label>
+                            <div id="editChannelLinks"></div>
+                            <div id="editChannelAddLink" class="input-group mt-2">
+                                <input type="url" class="form-control" id="editChannelLinkURL">
+                                <button type="button" class="btn btn-outline-success" id="editChannelAddLinkBtn"><i class="bi bi-plus-circle"></i> Add link</button>
+                            </div>
+                            <div id="editChannelMerge" class="mt-2">
+                                <div class="input-group">
+                                    <select class="form-control" id="editChannelMergeFrom" aria-label="Channel to merge into this one"></select>
+                                    <button type="button" class="btn btn-outline-warning" id="editChannelMergeBtn"><i class="bi bi-union"></i> Merge</button>
+                                </div>
+                                <small class="text-muted">If this creator's other site is already a channel here, merge it into this one</small>
+                            </div>
+                        </div>
+                        <div class="mb-3">
                             <label for="editChannelRetention" class="form-label">Retention Days</label>
                             <input type="number" class="form-control" id="editChannelRetention" min="1" required>
                         </div>
@@ -787,6 +847,15 @@
                                     Send notifications
                                 </label>
                             </div>
+                        </div>
+                        <div class="mb-3">
+                            <div class="form-check">
+                                <input class="form-check-input" type="checkbox" id="editChannelPreferPatreon">
+                                <label class="form-check-label" for="editChannelPreferPatreon">
+                                    Prefer the Patreon copy
+                                </label>
+                            </div>
+                            <small class="text-muted">When a video is on both sites and neither copy is downloaded yet. Otherwise the first one found is used</small>
                         </div>
                     </form>
                 </div>

@@ -7,7 +7,8 @@ Automated YouTube video downloader with channel monitoring, retention management
 
 ## Features
 
-- Monitor YouTube channels and automatically download new videos
+- Monitor YouTube channels and Patreon creators, and automatically download new videos
+- Give a channel both a YouTube and a Patreon link to keep its videos together
 - Per-channel and per-video retention policies with cutoff dates
 - Web UI for configuration and management
 - Channels list sorted alphabetically with expandable downloaded-video panels
@@ -45,7 +46,11 @@ Access the web UI at `http://localhost:8080`
 
 ### Local
 
-**Requirements:** Go 1.21+, Python 3, yt-dlp, ffmpeg (optional)
+**Requirements:** Go 1.21+, Python 3, yt-dlp, Deno or Node.js, ffmpeg (optional)
+
+yt-dlp needs a JavaScript runtime for YouTube. It uses Deno when that's installed; otherwise ytdm tells it to use Node.js. The Docker image includes Deno.
+
+Outside Docker, `data/` and `downloads/` are kept next to the `ytdm` binary, wherever you start it from. If the directory you start it in already has ytdm's `data/`, that one is used. To keep downloads somewhere else, set `download_dir` in the config. In Docker the paths are `/app/data` and `/app/downloads`.
 
 ```bash
 # Quick start script
@@ -65,7 +70,7 @@ All configuration can be managed through the web UI or by editing `data/config.j
   "check_interval_seconds": "5m0s",
   "retention_days": 7,
   "disable_pruning": false,
-  "download_dir": "../downloads",
+  "download_dir": "downloads",
   "file_name_pattern": "%(title)s-%(id)s.%(ext)s",
   "max_concurrent_downloads": 3,
   "yt_dlp": {
@@ -73,6 +78,7 @@ All configuration can be managed through the web UI or by editing `data/config.j
     "update_interval_seconds": "24h0m0s",
     "cookies_browser": "firefox",
     "cookies_file": "data/cookies.txt",
+    "patreon_cookies_file": "data/cookies-patreon.txt",
     "extractor_sleep_interval_seconds": "0s",
     "download_throughput_limit": "",
     "restrict_filenames": false,
@@ -94,11 +100,13 @@ All configuration can be managed through the web UI or by editing `data/config.j
   - **path**: Path to yt-dlp executable
   - **update_interval_seconds**: How often to auto-update yt-dlp (e.g. `24h0m0s`, `0s` to disable)
   - **cookies_browser**: Extract cookies from browser (`firefox` or `chrome`)
-  - **cookies_file**: Path to Netscape format cookies file
+  - **cookies_file**: Path to Netscape format cookies file for YouTube
+  - **patreon_cookies_file**: Path to Netscape format cookies file for Patreon
   - **extractor_sleep_interval_seconds**: Sleep between extractor requests (e.g. `0s` to disable)
   - **download_throughput_limit**: Limit download speed (e.g. `100K`, `4.2M`)
   - **restrict_filenames**: Use yt-dlp's filename restrictions
   - **cache_dir**: Cache directory used by yt-dlp
+- **import_files**: Import videos found in channel folders (default: true). See [Importing Existing Videos](#importing-existing-videos)
 - **subtitles**: Subtitle files saved next to new downloads
   - **enabled**: Save subtitles (default: true)
   - **languages**: Comma-separated yt-dlp `--sub-langs` value (default: `en`)
@@ -124,24 +132,56 @@ Pruning is based on download age (`now - retention_days`), with per-entry No Pru
 Channel cutoff date is used for channel discovery eligibility and does not trigger pruning by publish date.
 For channel entries, videos already downloaded and later pruned are tracked in persistence to prevent re-download loops.
 
+A channel can have a YouTube link, a Patreon link, or both. Everything found through either link goes into the same channel and download folder, and the channel's settings apply to both. Each link is checked on its own, so an error on one doesn't hold up the other, and a link added later gets its own scan back to the cutoff date. Add or remove links with the channel's **Edit** button.
+
+If you already added a creator as two channels, open **Edit** on the one to keep and merge the other into it. Its videos and files move over, and the kept channel's name and settings apply from then on, including its retention. Videos from a channel that was kept indefinitely stay protected from pruning.
+
+When a channel has both links, videos that are on both sites are matched so they aren't stored twice:
+
+- A YouTube video embedded in a Patreon post is an exact match.
+- Separate uploads count as the same video when their titles match (ignoring words like "early access" or "ad-free"), their lengths are within 5 seconds, and they were published within 30 days of each other. The copy found first is used and the other isn't downloaded. Turn on **Prefer the Patreon copy** in the channel's settings to use Patreon's when neither is downloaded yet.
+- Less certain matches are downloaded and listed under **Possible Duplicates** on the Channels tab, where you can keep one copy or both. If Patreon is preferred but the YouTube copy is already downloaded, the pair is listed there too.
+- Similar titles with clearly different lengths, such as an extended cut, are both kept.
+
+When both copies end up downloaded and they're certainly the same video, ytdm keeps the one of higher quality and deletes the other. Quality is compared by resolution, then frame rate, then video bitrate (allowing for more efficient codecs like AV1); differences under 10% don't count. Equal copies are decided by the channel's preferred site. If ytdm isn't certain, both stay until you choose. Pairs you chose to keep are left alone.
+
 How new channel videos are found:
 
 - ytdm first asks YouTube's RSS feed for the channel (one cheap request).
 - YouTube has been answering that feed with `404` for many channels since October 2026. When it does, ytdm falls back to a flat yt-dlp listing of the channel (all tabs: Videos, Live, Shorts, in about one request), then looks up only the videos it has never seen, newest first, stopping at the first one older than the discovery window. Logs show this as `RSS feed unavailable (...), using channel listing` followed by a `Channel listing: N listed, N extracted, N unavailable` summary; it's expected while the feed is down.
+- For Patreon, ytdm lists the creator's posts and looks up each one it hasn't seen, newest first, stopping at the first one older than the discovery window. A link's first scan can reach back up to 1000 posts, 50 lookups per check. Posts without a video (text, images, audio) are ignored.
+- Posts your account can't view are skipped and tried again after a few hours, or at the next check after new Patreon cookies arrive.
+- A YouTube video embedded in a Patreon post is treated as that YouTube video. If the channel already has it, it isn't downloaded again, whichever link found it first. It keeps its YouTube publish date.
+- Patreon videos under 2 minutes are listed as pending but only downloaded on request. A post with several videos gives one entry per video, titled `Title (1)`, `Title (2)` and so on.
 - Videos that can't be looked up (members-only without a member's cookies, private, region-locked) are skipped without failing the channel check, and retried after a few hours. Upcoming premieres and live streams are picked up once they've aired.
 - A big first backlog (e.g. an old cutoff date) is looked up at most 50 videos per check; the rest follows on later checks.
 
+## Importing Existing Videos
+
+Videos you downloaded by other means can be handed over to ytdm. Put them directly in the channel's folder (not a subfolder), and ytdm looks for them every minute, once a file hasn't changed for two minutes. Each one is matched with a video of that channel:
+
+- exactly, when the file name, the file's tags, or its `.info.json` contain the video's ID or address, as with most yt-dlp downloads
+- otherwise by title and length, against everything the channel has published on YouTube and its latest 1000 Patreon posts
+
+A matched file is renamed to ytdm's naming along with its `.nfo`, subtitles, and images. Whatever is missing (`.nfo`, thumbnail, subtitles, `.info.json`) is added; files you already had are kept. From then on the video is managed like a download. **That includes retention, counted from the day of the import**: with a 7-day retention, an imported video is deleted a week later. Set the channel to keep videos indefinitely first if you don't want that, or lock individual videos in the channel's video list.
+
+Files without a certain match are looked at again every 6 hours, and right after you add a link to the channel or merge it with another. Until then they are listed under **Files to Import** on the Channels tab, where you can pick a suggestion, paste the video's address, leave the file alone, or delete it.
+
+If a file is another copy of a video ytdm already has, **the one of higher quality is kept and the other is deleted**, along with its companion files. When there's no real difference, ytdm's copy stays. This ignores the channel's quality setting: a 1080p file replaces a 480p download. If the copies differ in length by more than 5 seconds or can't be compared, both are kept and listed under **Possible Duplicates** for you to choose. If you keep both there, retention still removes them together when your file's name contains the video's ID.
+
+Matching by title needs `ffprobe`, which comes with ffmpeg. Turn the whole feature off with **Import videos already in channel folders** in the configuration (`import_files`).
+
 ## Cookie Support
 
-YouTube may require authentication to avoid rate limiting. Three options:
+YouTube may require authentication to avoid rate limiting, and Patreon needs it for anything that isn't public. Each site's cookies are stored separately (`data/cookies.txt` and `data/cookies-patreon.txt`), and saving one site's cookies never touches the other's. Three options:
 
 ### 1. Browser Cookies (Automatic)
 Select browser in the Configuration tab. Requires the browser to be running and logged into YouTube.
 
 ### 2. Paste Cookies (Manual)
 1. Export cookies using a browser extension (Cookie Editor, etc.)
-2. Paste Netscape format cookies in the Configuration tab
-3. Click "Save Pasted Cookies"
+2. Paste Netscape format cookies in the YouTube or Patreon box in the Configuration tab
+3. Click the save button under that box. Only that site's cookies are saved, so an export with every site's cookies works in either box
 
 Example format:
 ```
@@ -151,7 +191,7 @@ Example format:
 
 ### 3. Browser Extension Cookie Sync (Automatic, Recommended)
 
-The **ytdm Cookie Sync** extension runs in the background of your everyday browser and checks your YouTube cookies on a configurable interval (default every 30 minutes) and about a minute after YouTube rotates your session. It pushes them to ytdm only when they've changed since its last successful push, which it tracks with a stored hash. This keeps the cookies fresh, so you never have to re-export them by hand. It only pushes while you're signed in to YouTube, so signing out never wipes the cookies already on the server.
+The **ytdm Cookie Sync** extension runs in the background of your everyday browser and checks your YouTube cookies on a configurable interval (default every 30 minutes) and about a minute after YouTube rotates your session. It pushes them to ytdm only when they've changed since its last successful push, which it tracks with a stored hash. This keeps the cookies fresh, so you never have to re-export them by hand. Turn on **Also sync Patreon cookies** in its settings to do the same for Patreon. It only pushes while you're signed in to a site, so signing out never wipes the cookies already on the server.
 
 Install it from the web UI: **Configuration → Cookies** has install buttons for both browsers (the one you're using is highlighted), with step-by-step instructions. ytdm serves the extension itself, so there is nothing to fetch from GitHub.
 
@@ -180,7 +220,7 @@ Notes:
 
 - `/api/cookies` has no authentication, and cookies travel over plain HTTP unless ytdm is behind TLS. Only point the extension at a ytdm instance on a network you trust.
 - If several people run the extension against the same server, the last push wins.
-- Because unchanged cookies aren't re-pushed, changes made on the server side won't be undone until your browser's cookies next change. That includes clearing cookies or yt-dlp writing its own copy back to `data/cookies.txt` after a download. Use **Sync now** in the popup to push immediately.
+- Because unchanged cookies aren't re-pushed, changes made on the server side won't be undone until your browser's cookies next change. That includes clearing cookies. Use **Sync now** in the popup to push immediately.
 - Cookies are read from the browser's default cookie store (not Firefox containers or private windows).
 
 Building it yourself: `task extension:build` writes unpacked builds and zips to `extension/dist/`, `task test:extension` runs its tests, and `task extension:run:firefox` / `task extension:run:chrome` open a throwaway browser profile with it loaded. For a temporary Firefox install, load `extension/dist/firefox/manifest.json` from `about:debugging`.
@@ -247,7 +287,7 @@ ytdm can send a webhook notification when something happens. Configure it in **C
 | `video.downloaded` | A new video finished downloading and is available |
 | `video.pending` | A channel picked up a new video it won't download automatically (auto-download is off, or the video is under 2 minutes). A scan that finds many at once sends one summary instead (`pending_summary_threshold`, default 5). |
 | `download.failed` | A download attempt failed |
-| `cookies.expired` | yt-dlp failed in a way that suggests the YouTube cookies are missing or expired ("confirm you're not a bot", login required, ...) |
+| `cookies.expired` | yt-dlp failed in a way that suggests a site's cookies are missing or expired ("confirm you're not a bot", login required, ...), or Patreon ended the stored session. `{{.Site}}` is `YouTube` or `Patreon`. |
 | `channel.check_failed` | A channel's feed couldn't be fetched |
 
 Each webhook subscribes to any subset of events (no list means all of them). Failure alerts (`download.failed`, `cookies.expired`, `channel.check_failed`) repeat at most once per `repeat_cooldown` (default `6h`) for the same video, channel, or cookies problem.
@@ -310,14 +350,26 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 ### Channels
 - `GET /api/channels` - List all channels
 - `POST /api/channels` - Add a channel
+- `POST /api/channels/{id}/links` - Add a link to a channel: `{"url": "https://www.patreon.com/creator"}`
+- `POST /api/channels/{id}/merge` - Move another channel into this one: `{"from": "<channel id>"}`. They can't both have a link for the same site
+- `DELETE /api/channels/{id}/links/{source}` - Remove a channel's `youtube` or `patreon` link. Its downloaded videos are kept, and its pending ones are dropped
 - `DELETE /api/channels/{id}` - Remove a channel
+
+### Duplicates
+- `GET /api/duplicates` - Pairs of videos that may be the same one
+- `POST /api/duplicates` - Answer one: `{"video_ids": ["a", "b"], "keep": "a"}` deletes b's files and treats both as one video; without `keep`, both stay
+
+### Imports
+- `GET /api/imports` - Video files in channel folders that need a decision, with suggested matches or the video they duplicate
+- `POST /api/imports` - Decide about one: `{"channel_id": "...", "name": "<file>", "action": "match", "video": "<address or ID>"}`. Other actions: `replace` (use the file and delete ytdm's copy), `delete`, `ignore`
+- `POST /api/imports/scan` - Look for files now, including undecided ones
 
 ### Videos
 - `GET /api/videos` - List all videos
-- `POST /api/videos` - Add a video (re-adding one that's already tracked is a no-op that returns `"already_tracked": true`)
+- `POST /api/videos` - Add a YouTube video or Patreon post (re-adding one that's already tracked is a no-op that returns `"already_tracked": true`)
 - `DELETE /api/videos/{id}` - Remove a video
 
-- `PUT /api/channels/{id}` - Update channel settings, including `disable_notifications`
+- `PUT /api/channels/{id}` - Update channel settings, including `disable_notifications` and `prefer_patreon`
 - `PUT /api/videos/{id}` - Update video settings
 
 ### Configuration
@@ -332,8 +384,8 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 - `POST /api/notifications/test` - Send a test notification. Body: `{"index": 0}` for a saved webhook, `{"webhook": {...}}` for unsaved settings, or empty for every saved webhook
 
 ### Cookies
-- `POST /api/cookies` - Save cookies: `{"cookie_text": "<netscape cookies>", "source": "Firefox extension"}` (`source` is optional and defaults to `web UI`)
-- `POST /api/cookies/clear` - Clear all cookies
+- `POST /api/cookies` - Save cookies: `{"cookie_text": "<netscape cookies>", "source": "Firefox extension"}` (`source` is optional and defaults to `web UI`). The text may hold YouTube cookies, Patreon cookies, or both; only the sites it contains are replaced. Add `"site": "youtube"` or `"site": "patreon"` to save only that site's, and get an error if the text has none
+- `POST /api/cookies/clear` - Clear all cookies, or one site's with `{"site": "patreon"}`
 
 ### Browser Extension
 - `GET /api/extension` - Bundled extension version and download URLs (`chrome_url`, `firefox_url`, `firefox_unsigned_url`, and `firefox_bundled`, false when the Firefox link points at the GitHub release)
@@ -342,7 +394,7 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 - `GET /extension/ytdm-cookie-sync-firefox-unsigned.zip` - Unsigned Firefox build, for temporary loading or Firefox editions that allow unsigned add-ons
 
 ### Status
-- `GET /api/status` - Service status (includes `cookies_updated_at` and `cookies_updated_by`)
+- `GET /api/status` - Service status (includes `cookies` with `updated_at` and `updated_by` per site; `cookies_updated_at` and `cookies_updated_by` are YouTube's)
 - `GET /api/ping` - Lightweight identity check (`{"app": "ytdm"}`, CORS open) used by the extension's server discovery
 
 - `GET /api/status` - Service status (`uptime`, `uptime_seconds`, `started_at`, cached `yt_dlp_version`, ...)
@@ -361,7 +413,8 @@ ytdm/
 ├── data/
 │   ├── config.json      # Application configuration
 │   ├── data.db          # Channel/video state (SQLite; unused with PostgreSQL)
-│   └── cookies.txt      # YouTube cookies
+│   ├── cookies.txt      # YouTube cookies
+│   └── cookies-patreon.txt # Patreon cookies
 ├── downloads/           # Downloaded videos (organized by channel)
 ├── static/
 │   ├── index.html      # Web UI
@@ -444,6 +497,8 @@ docker build -t ytdm:latest --no-cache .
   }
   ```
   - `cutoff_date` (optional): Don't download videos published before this date
+  - `links` (optional, instead of or along with `url`): `[{"url": "https://youtube.com/@channelname"}, {"url": "https://www.patreon.com/creator"}]`, at most one per site
+- `POST /api/channels/{id}/links` and `DELETE /api/channels/{id}/links/{source}` - Add or remove a link
 - `DELETE /api/channels/{id}` - Remove a channel
 
 ### Videos

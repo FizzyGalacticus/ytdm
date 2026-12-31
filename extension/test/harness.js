@@ -13,6 +13,10 @@ const SIGNED_IN_COOKIES = [
     { domain: 'www.youtube.com', hostOnly: true, path: '/', secure: false, httpOnly: false, session: true, name: 'PREF', value: 'f6=40000000' },
 ];
 
+const PATREON_COOKIES = [
+    { domain: '.patreon.com', hostOnly: false, path: '/', secure: true, httpOnly: true, session: false, expirationDate: 1800000000, name: 'session_id', value: 'patreon-session' },
+];
+
 const okResponse = () => ({ ok: true, status: 200, json: async () => ({ success: true }) });
 
 // Lets pending promise chains run to completion, including work they queue on a timer or
@@ -160,7 +164,7 @@ const createDocument = (initialElements = {}) => {
     };
 };
 
-const createFakeExt = ({ cookies, storage, hasServerAccess, hasYouTubeAccess, permissionGranted, getAllImpl, sendMessageImpl, tabMessageImpl }) => {
+const createFakeExt = ({ cookies, storage, hasServerAccess, hasYouTubeAccess, hasPatreonAccess, permissionGranted, getAllImpl, sendMessageImpl, tabMessageImpl }) => {
     const listeners = {};
     const calls = {
         alarmsCreated: [],
@@ -209,8 +213,17 @@ const createFakeExt = ({ cookies, storage, hasServerAccess, hasYouTubeAccess, pe
             onChanged: event('cookies.onChanged'),
         },
         permissions: {
-            contains: async ({ origins }) => (origins[0] === '*://*.youtube.com/*' ? hasYouTubeAccess : hasServerAccess),
+            contains: async ({ origins }) => ({
+                '*://*.youtube.com/*': hasYouTubeAccess,
+                'http://*.patreon.com/*': hasPatreonAccess,
+                'https://*.patreon.com/*': hasPatreonAccess,
+            })[origins[0]] ?? hasServerAccess,
             request: async (permissions) => {
+                // Firefox's rule: each origin must fit in a single pattern from the manifest.
+                const refused = permissions.origins.find((origin) => !/^https?:/.test(origin) && origin !== '*://*.youtube.com/*');
+                if (refused) {
+                    throw new Error(`Cannot request origin permission for ${refused} since it was not declared in the manifest`);
+                }
                 // Copied out of the vm realm so deepStrictEqual compares it by value.
                 calls.permissionRequests.push(JSON.parse(JSON.stringify(permissions)));
 
@@ -279,6 +292,7 @@ const loadScripts = (scripts, options = {}) => {
         storage = {},
         hasServerAccess = true,
         hasYouTubeAccess = true,
+        hasPatreonAccess = false,
         permissionGranted = true,
         getAllImpl,
         sendMessageImpl,
@@ -293,6 +307,7 @@ const loadScripts = (scripts, options = {}) => {
         storage,
         hasServerAccess,
         hasYouTubeAccess,
+        hasPatreonAccess,
         permissionGranted,
         getAllImpl,
         sendMessageImpl,
@@ -359,4 +374,4 @@ const loadScripts = (scripts, options = {}) => {
     return { run: (expression) => vm.runInContext(expression, context), storage, calls, listeners, document, location, mutationObservers, elements: document.elements };
 };
 
-module.exports = { SERVER_URL, SIGNED_IN_COOKIES, FakeElement, loadScripts, okResponse, settle, waitFor };
+module.exports = { PATREON_COOKIES, SERVER_URL, SIGNED_IN_COOKIES, FakeElement, loadScripts, okResponse, settle, waitFor };
