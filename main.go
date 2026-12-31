@@ -144,6 +144,13 @@ func main() {
 	}()
 	log.Println("Scheduler started")
 
+	// Start importing files found in channel folders
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		RunImporter(ctx, config, store)
+	}()
+
 	// Start the API server
 	wg.Add(1)
 	go func() {

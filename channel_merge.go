@@ -117,7 +117,7 @@ func (d *Downloader) moveChannelFiles(from storage.Channel, toName string) (undo
 }
 
 // matchExistingDuplicates compares a channel's Patreon videos with its YouTube ones, for
-// videos that were found before the two were in one channel. Copies that are both on disk
+// videos that didn't come from checking its links: merged from another channel or imported. Copies that are both on disk
 // are always left for the user to decide about.
 func matchExistingDuplicates(ch storage.Channel, store *storage.Storage, downloader *Downloader) {
 	videos, err := store.ChannelVideos(ch.ID)
@@ -170,5 +170,5 @@ func matchExistingDuplicates(ch storage.Channel, store *storage.Storage, downloa
 			}
 		}
 	}
-	logScopef("channel", ch.ID, ch.Name, "Duplicate check after merging: %d matched, %d to review", linked, flagged)
+	logScopef("channel", ch.ID, ch.Name, "Duplicate check: %d matched, %d to review", linked, flagged)
 }

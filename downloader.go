@@ -1059,21 +1059,32 @@ func videoFilesWithSuffix(channelDir, videoID, suffix string) []string {
 // findVideoFileForID returns the path of videoID's media file in channelDir, preferring
 // an episode-style name when an older copy with a legacy name also exists.
 func findVideoFileForID(channelDir, videoID string) string {
-	var legacy []string
+	var names []string
 	for name := range listFileNames(channelDir) {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	if name := mainVideoFile(names, videoID); name != "" {
+		return filepath.Join(channelDir, name)
+	}
+	return ""
+}
+
+// mainVideoFile picks a video's media file from sorted names, or returns "".
+func mainVideoFile(names []string, videoID string) string {
+	legacy := ""
+	for _, name := range names {
 		if !storage.FileNameHasVideoID(name, videoID) || isSidecarFile(name) || strings.HasSuffix(name, ".part") {
 			continue
 		}
 		if _, _, ok := parseEpisodeFilename(name); ok {
-			return filepath.Join(channelDir, name)
+			return name
 		}
-		legacy = append(legacy, name)
+		if legacy == "" {
+			legacy = name
+		}
 	}
-	if len(legacy) == 0 {
-		return ""
-	}
-	sort.Strings(legacy)
-	return filepath.Join(channelDir, legacy[0])
+	return legacy
 }
 
 func (d *Downloader) deleteInfoJSONFilesForVideo(channelDir, videoID string) error {

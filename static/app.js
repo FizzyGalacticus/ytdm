@@ -648,17 +648,148 @@ let _duplicates = [];
 
 // Load the pairs of videos waiting for a same-or-different decision
 async function loadDuplicates() {
-    const card = document.getElementById('duplicatesCard');
     try {
         const response = await fetch(`${API_BASE}/duplicates`);
         const data = await response.json();
         _duplicates = (data.success && data.data) || [];
-        card.classList.toggle('d-none', _duplicates.length === 0);
+        toggleDuplicatesCard();
         document.getElementById('duplicatesList').innerHTML = _duplicates.map(renderDuplicate).join('');
     } catch (error) {
         console.error('Failed to load duplicates:', error);
     }
 }
+
+let _imports = [];
+let _lastImportsKey = null;
+
+function toggleDuplicatesCard() {
+    const none = _duplicates.length === 0 && !_imports.some(file => file.duplicate_of);
+    document.getElementById('duplicatesCard').classList.toggle('d-none', none);
+}
+
+// Load the files in channel folders that ytdm couldn't import by itself
+async function loadImports() {
+    try {
+        const response = await fetch(`${API_BASE}/imports`);
+        const data = await response.json();
+        const files = (data.success && data.data) || [];
+        // Unchanged lists aren't drawn again, so an address being typed isn't lost.
+        const key = JSON.stringify(files.map(file => ({ ...file, checked_at: null })));
+        if (key === _lastImportsKey) return;
+        _lastImportsKey = key;
+        _imports = files;
+        const render = (wanted, html) => _imports.map((file, i) => (!!file.duplicate_of === wanted ? html(file, i) : '')).join('');
+        document.getElementById('importsList').innerHTML = render(false, renderImport);
+        document.getElementById('fileDuplicatesList').innerHTML = render(true, renderFileDuplicate);
+        document.getElementById('importsCard').classList.toggle('d-none', _imports.every(file => file.duplicate_of));
+        toggleDuplicatesCard();
+    } catch (error) {
+        console.error('Failed to load files to import:', error);
+    }
+}
+
+function formatFileSize(bytes) {
+    return bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.max(bytes / 1e6, 0.1).toFixed(1)} MB`;
+}
+
+function importVideoDetails(video) {
+    const published = isSetDate(video.publish_date)
+        ? `Published ${new Date(video.publish_date).toLocaleDateString(undefined, { timeZone: 'UTC' })}`
+        : 'Unknown date';
+    return `${escapeHtml(sourceInfo(video.source).label)} · ${formatLength(video.duration)} · ${escapeHtml(published)}`;
+}
+
+function renderImport(file, index) {
+    const candidates = (file.candidates || []).map((video, i) => `
+        <div class="d-flex justify-content-between align-items-center gap-2 py-1">
+            <div class="text-break">
+                <a href="${attr(video.url)}" target="_blank" rel="noopener">${escapeHtml(video.title || video.id)}</a>
+                <div class="small text-muted">${importVideoDetails(video)}</div>
+            </div>
+            <button class="btn btn-outline-success btn-sm flex-shrink-0" onclick="resolveImport(${index}, 'match', ${i})">It's this one</button>
+        </div>`).join('');
+    return `
+        <div class="border-top border-secondary py-3">
+            <div class="small text-muted">${escapeHtml(file.channel_name)}</div>
+            <strong class="text-break">${escapeHtml(file.name)}</strong>
+            <div class="small text-muted mb-2">${formatLength(file.duration)} · ${formatFileSize(file.size)} · ${escapeHtml(file.reason)}</div>
+            ${candidates}
+            <div class="input-group input-group-sm mt-2">
+                <input type="text" class="form-control" id="importVideo-${index}" placeholder="Or paste the YouTube video or Patreon post address" aria-label="Video address for ${attr(file.name)}">
+                <button class="btn btn-outline-success" onclick="resolveImport(${index}, 'match')">Match</button>
+            </div>
+            <div class="mt-2">
+                <button class="btn btn-outline-secondary btn-sm" onclick="resolveImport(${index}, 'ignore')">Leave it alone</button>
+                <button class="btn btn-outline-danger btn-sm" onclick="resolveImport(${index}, 'delete')">Delete file</button>
+            </div>
+        </div>`;
+}
+
+function renderFileDuplicate(file, index) {
+    const existing = file.duplicate_of;
+    return `
+        <div class="border-top border-secondary py-3">
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <span class="small text-muted">${escapeHtml(file.channel_name)}</span>
+                <button class="btn btn-success btn-sm" onclick="resolveImport(${index}, 'ignore')">Keep both</button>
+            </div>
+            <div class="row g-3">
+                <div class="col-md-6">
+                    <strong class="text-break">${escapeHtml(file.name)}</strong>
+                    <div class="small text-muted mb-2">Your file · ${formatLength(file.duration)} · ${formatFileSize(file.size)}</div>
+                    <button class="btn btn-outline-danger btn-sm" onclick="resolveImport(${index}, 'replace')">Keep only this file</button>
+                </div>
+                <div class="col-md-6">
+                    <strong class="text-break">${escapeHtml(existing.title || existing.id)}</strong>
+                    <div class="small text-muted mb-2">In ytdm · ${importVideoDetails(existing)}</div>
+                    <button class="btn btn-outline-danger btn-sm" onclick="resolveImport(${index}, 'delete')">Keep only ytdm's copy</button>
+                </div>
+            </div>
+        </div>`;
+}
+
+// Decide about a file: match it with a video (a suggestion by position, or the address
+// typed in), use it instead of ytdm's copy, delete it, or leave it alone
+async function resolveImport(index, action, candidate) {
+    const file = _imports[index];
+    if (!file) return;
+    const body = { channel_id: file.channel_id, name: file.name, action };
+    if (action === 'match') {
+        body.video = candidate === undefined ? document.getElementById(`importVideo-${index}`).value.trim() : file.candidates[candidate].id;
+        if (!body.video) {
+            showToast('Paste the address of the matching video first', true);
+            return;
+        }
+    }
+    if (action === 'delete' && !confirm(`Delete "${file.name}"? This can't be undone.`)) return;
+    if (action === 'replace' && !confirm(`Use "${file.name}" and delete the copy ytdm has of "${file.duplicate_of.title}"? This can't be undone.`)) return;
+    if (action === 'match') showToast('Importing the file…');
+    try {
+        const response = await fetch(`${API_BASE}/imports`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body)
+        });
+        const data = await response.json();
+        showToast(data.success ? data.data.message : (data.message || 'Failed to save'), !data.success);
+    } catch (error) {
+        showToast('Failed to save', true);
+    }
+    loadImports();
+    loadDuplicates();
+    loadChannels();
+}
+
+document.querySelectorAll('.scan-imports-btn').forEach(button => button.addEventListener('click', async () => {
+    try {
+        const response = await fetch(`${API_BASE}/imports/scan`, { method: 'POST' });
+        const data = await response.json();
+        showToast(data.success ? data.data.message : (data.message || 'Failed to start'), !data.success);
+        loadImports();
+    } catch (error) {
+        showToast('Failed to start', true);
+    }
+}));
 
 function formatLength(seconds) {
     if (!seconds) return 'Unknown length';
@@ -981,6 +1112,7 @@ async function loadConfig() {
             
             document.getElementById('retentionDays').value = config.retention_days;
             document.getElementById('disablePruning').checked = !!config.disable_pruning;
+            document.getElementById('importFiles').checked = !!config.import_files;
             document.getElementById('downloadDir').value = config.download_dir;
             document.getElementById('mediaServerDownloadDir').value = config.media_server_download_dir || '';
             document.getElementById('fileNamePattern').value = config.file_name_pattern;
@@ -1584,6 +1716,7 @@ document.getElementById('configForm').addEventListener('submit', async (e) => {
         check_interval_seconds: checkIntervalStr,
         retention_days: parseInt(document.getElementById('retentionDays').value),
         disable_pruning: document.getElementById('disablePruning').checked,
+        import_files: document.getElementById('importFiles').checked,
         download_dir: document.getElementById('downloadDir').value,
         media_server_download_dir: document.getElementById('mediaServerDownloadDir').value.trim(),
         file_name_pattern: document.getElementById('fileNamePattern').value,
@@ -1885,6 +2018,7 @@ document.getElementById('downloads-tab').addEventListener('shown.bs.tab', () => 
 loadStatus();
 loadChannels().then(loadVideos);
 loadDuplicates();
+loadImports();
 loadConfig();
 loadDatabaseInfo();
 loadLogs();
@@ -1895,6 +2029,7 @@ loadRecentDownloads();
 setInterval(() => {
     loadStatus();
     loadDuplicates();
+    loadImports();
     loadChannels().then(loadVideos);
     loadLogs();
     loadRecentDownloads();

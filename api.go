@@ -90,6 +90,8 @@ func (api *APIServer) routes() http.Handler {
 	mux.HandleFunc("/api/channels", api.handleChannels)
 	mux.HandleFunc("/api/channels/", api.handleChannelByID)
 	mux.HandleFunc("/api/duplicates", api.handleDuplicates)
+	mux.HandleFunc("/api/imports", api.handleImports)
+	mux.HandleFunc("/api/imports/scan", api.handleImportScan)
 	mux.HandleFunc("/api/videos/convert-to-channel", api.handleConvertToChannel)
 	mux.HandleFunc("/api/videos", api.handleVideos)
 	mux.HandleFunc("/api/videos/", api.handleVideoByID)
@@ -1124,6 +1126,7 @@ func (api *APIServer) getConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	api.config.RLock()
 	configData["subtitles"] = api.config.Subtitles
+	configData["import_files"] = api.config.ImportFiles
 	api.config.RUnlock()
 	api.sendSuccess(w, configData)
 }
@@ -1145,6 +1148,11 @@ func (api *APIServer) updateConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	if val, ok := updates["disable_pruning"].(bool); ok {
 		api.config.DisablePruning = val
+	}
+	if val, ok := updates["import_files"].(bool); ok {
+		api.config.Lock()
+		api.config.ImportFiles = val
+		api.config.Unlock()
 	}
 	if val, ok := updates["download_dir"].(string); ok {
 		api.config.DownloadDir = val

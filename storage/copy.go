@@ -17,6 +17,7 @@ var copyTables = []string{
 	"channel_videos",
 	"individual_video_tracking",
 	"duplicate_reviews",
+	"import_files",
 	"json_import_state",
 }
 

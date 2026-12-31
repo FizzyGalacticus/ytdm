@@ -34,6 +34,7 @@ Primary runtime artifacts:
 - `patreon.go`: Patreon post listing and lookup, and Patreon file naming
 - `duplicates.go`: matching a channel's YouTube videos with its Patreon ones, and the review endpoint
 - `channel_merge.go`: merging two channels (files, database, then a duplicate check)
+- `import.go`, `import_api.go`: importing video files ytdm didn't create, and the decisions left to the user
 - `notify.go`: webhook notifications (event types, ntfy and JSON delivery, templates)
 - `scheduler.go`: periodic jobs
 - `downloader.go`: `yt-dlp` interaction and download flow
@@ -123,11 +124,18 @@ Primary runtime artifacts:
 - Only equal title words and numbers, near-equal lengths, and close dates link two uploads automatically (`sameVideo`). Anything less certain is downloaded and put in `duplicate_reviews`
 - Matching runs for each newly found video on either link, so it works whichever copy appears first. Dismissed pairs stay recorded so they aren't raised again
 
+12. Importing files (`import.go`):
+- Only an exact ID, or an equal title with a matching length, imports a file by itself. Anything else goes to `import_files` for the user
+- Only an explicit answer to `POST /api/imports` deletes a file. Import failures put every file back
+- Imported videos follow the channel's retention from the import date (a deliberate choice)
+- Files the user already had (`.nfo`, images, subtitles) are renamed, never overwritten
+
 ## API Surface (high level)
 
 - Channels: `GET/POST/DELETE /api/channels`, `POST /api/channels/{id}/links`, `DELETE /api/channels/{id}/links/{source}`, `POST /api/channels/{id}/merge`
 - Videos: `GET/POST/DELETE /api/videos`
 - Duplicates: `GET/POST /api/duplicates`
+- Imports: `GET/POST /api/imports`, `POST /api/imports/scan`
 - Config: `GET/PUT /api/config`
 - Cookies: `POST /api/cookies`, `POST /api/cookies/clear`
 - Status: `GET /api/status`, `GET /api/downloads` (queue and progress), `GET /api/downloads/recent` (recently downloaded videos), `GET /health`

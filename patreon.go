@@ -85,6 +85,8 @@ func tooShortToAutoDownload(video VideoInfo) bool {
 
 // patreonPost is what looking up a post found.
 type patreonPost struct {
+	Title     string
+	ChannelID string    // the campaign's
 	Published time.Time // zero when the post only embeds a video from another site
 	Locked    bool      // the account can't view it
 	Videos    []VideoInfo
@@ -162,6 +164,14 @@ func (d *Downloader) GetPatreonPost(postID string) (patreonPost, error) {
 	}
 
 	post.Locked = strings.Contains(stderr.String(), patreonNoAccess)
+	post.Title = strings.TrimSpace(node.Title)
+	owner := node
+	if len(node.Entries) > 0 && node.Entries[0] != nil && node.ChannelID == "" {
+		owner = node.Entries[0]
+	}
+	if owner.ChannelID != "" && strings.EqualFold(owner.ExtractorKey, "Patreon") {
+		post.ChannelID = storage.PatreonIDPrefix + owner.ChannelID
+	}
 	if node.Type == "playlist" {
 		post.Published = node.published()
 		for i, entry := range node.Entries {

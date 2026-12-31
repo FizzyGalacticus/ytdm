@@ -200,6 +200,27 @@ func mergeDatabase(src, dst *Storage, keepExisting bool) (CopyResult, error) {
 	}
 	add(drCount)
 
+	imf := tables["import_files"]
+	imfCount := TableCopyCount{Table: "import_files"}
+	for _, row := range imf.rows {
+		dc, ok := channelMap[toInt64(row[imf.idx("channel_id")])]
+		if !ok {
+			continue
+		}
+		values := append([]any(nil), row...)
+		values[imf.idx("channel_id")] = dc
+		res, err := tx.Exec(insertSQL("import_files", imf.cols)+` ON CONFLICT (channel_id, name) DO UPDATE
+			SET status = excluded.status WHERE import_files.status = 'open' AND excluded.status = 'ignored'`, values...)
+		if err != nil {
+			return result, fmt.Errorf("merging import files: %w", err)
+		}
+		imfCount.Rows++
+		if n, _ := res.RowsAffected(); n > 0 {
+			imfCount.Inserted++
+		}
+	}
+	add(imfCount)
+
 	// json_import_state: once either side imported the legacy file, it stays imported.
 	js := tables["json_import_state"]
 	jsCount := TableCopyCount{Table: "json_import_state"}

@@ -37,6 +37,7 @@ type flatListingEntry struct {
 	URL          string             `json:"url"`
 	Availability string             `json:"availability"`
 	LiveStatus   string             `json:"live_status"`
+	Duration     float64            `json:"duration"`
 	Entries      []flatListingEntry `json:"entries"`
 }
 

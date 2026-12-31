@@ -57,6 +57,7 @@ type Config struct {
 	YtDlp                  YtDlpConfig         `json:"yt_dlp"`
 	Notifications          NotificationsConfig `json:"notifications"`
 	Subtitles              SubtitlesConfig     `json:"subtitles"`
+	ImportFiles            bool                `json:"import_files"` // import video files found in channel folders
 }
 
 // DefaultConfig returns a Config with default values
@@ -81,6 +82,7 @@ func DefaultConfig() *Config {
 		},
 		Notifications: defaultNotificationsConfig(),
 		Subtitles:     defaultSubtitlesConfig(),
+		ImportFiles:   true,
 	}
 }
 
@@ -95,6 +97,7 @@ func LoadConfig(path string) (*Config, error) {
 	// Pre-fill settings whose defaults are "on", so a config file written before they
 	// existed picks up the defaults instead of the zero values.
 	config.Subtitles = defaultSubtitlesConfig()
+	config.ImportFiles = true
 	if err := json.Unmarshal(data, &config); err != nil {
 		return nil, err
 	}

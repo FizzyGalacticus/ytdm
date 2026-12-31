@@ -106,6 +106,7 @@ All configuration can be managed through the web UI or by editing `data/config.j
   - **download_throughput_limit**: Limit download speed (e.g. `100K`, `4.2M`)
   - **restrict_filenames**: Use yt-dlp's filename restrictions
   - **cache_dir**: Cache directory used by yt-dlp
+- **import_files**: Import videos found in channel folders (default: true). See [Importing Existing Videos](#importing-existing-videos)
 - **subtitles**: Subtitle files saved next to new downloads
   - **enabled**: Save subtitles (default: true)
   - **languages**: Comma-separated yt-dlp `--sub-langs` value (default: `en`)
@@ -154,6 +155,19 @@ How new channel videos are found:
 - Patreon videos under 2 minutes are listed as pending but only downloaded on request. A post with several videos gives one entry per video, titled `Title (1)`, `Title (2)` and so on.
 - Videos that can't be looked up (members-only without a member's cookies, private, region-locked) are skipped without failing the channel check, and retried after a few hours. Upcoming premieres and live streams are picked up once they've aired.
 - A big first backlog (e.g. an old cutoff date) is looked up at most 50 videos per check; the rest follows on later checks.
+
+## Importing Existing Videos
+
+Videos you downloaded by other means can be handed over to ytdm. Put them directly in the channel's folder (not a subfolder), and ytdm looks for them every minute, once a file hasn't changed for two minutes. Each one is matched with a video of that channel:
+
+- exactly, when the file name, the file's tags, or its `.info.json` contain the video's ID or address, as with most yt-dlp downloads
+- otherwise by title and length, against everything the channel has published on YouTube and its latest 1000 Patreon posts
+
+A matched file is renamed to ytdm's naming along with its `.nfo`, subtitles, and images. Whatever is missing (`.nfo`, thumbnail, subtitles, `.info.json`) is added; files you already had are kept. From then on the video is managed like a download. **That includes retention, counted from the day of the import**: with a 7-day retention, an imported video is deleted a week later. Set the channel to keep videos indefinitely first if you don't want that, or lock individual videos in the channel's video list.
+
+Files without a certain match are listed under **Files to Import** on the Channels tab, where you can pick a suggestion, paste the video's address, leave the file alone, or delete it. A second copy of a video ytdm already has is listed under **Possible Duplicates**, where you choose which to keep. If you keep both, they still share one video ID when your file's name contains it, so retention removes them together. ytdm never deletes one of these files to resolve a match by itself.
+
+Matching by title needs `ffprobe`, which comes with ffmpeg. Turn the whole feature off with **Import videos already in channel folders** in the configuration (`import_files`).
 
 ## Cookie Support
 
@@ -342,6 +356,11 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 ### Duplicates
 - `GET /api/duplicates` - Pairs of videos that may be the same one
 - `POST /api/duplicates` - Answer one: `{"video_ids": ["a", "b"], "keep": "a"}` deletes b's files and treats both as one video; without `keep`, both stay
+
+### Imports
+- `GET /api/imports` - Video files in channel folders that need a decision, with suggested matches or the video they duplicate
+- `POST /api/imports` - Decide about one: `{"channel_id": "...", "name": "<file>", "action": "match", "video": "<address or ID>"}`. Other actions: `replace` (use the file and delete ytdm's copy), `delete`, `ignore`
+- `POST /api/imports/scan` - Look for files now, including undecided ones
 
 ### Videos
 - `GET /api/videos` - List all videos
