@@ -49,13 +49,20 @@ const save = async () => {
 
     const syncPatreon = els.syncPatreon.checked;
     const needsPatreonAccess = syncPatreon && !hasPatreonAccess;
-    const granted = await ext.permissions.request({
-        origins: [
-            serverOriginPattern(serverUrl),
-            ...(hasYouTubeAccess ? [] : YOUTUBE_ORIGINS),
-            ...(needsPatreonAccess ? PATREON_ORIGINS : []),
-        ],
-    });
+    let granted;
+    try {
+        granted = await ext.permissions.request({
+            origins: [
+                serverOriginPattern(serverUrl),
+                ...(hasYouTubeAccess ? [] : YOUTUBE_ORIGINS),
+                ...(needsPatreonAccess ? PATREON_ORIGINS : []),
+            ],
+        });
+    } catch (err) {
+        console.error('ytdm cookie sync: could not ask for access', err);
+        els.saveStatus.textContent = `Not saved: ${err.message}`;
+        return;
+    }
     if (!granted) {
         els.saveStatus.textContent = needsPatreonAccess
             ? `Access to ${serverUrl} and patreon.com is needed to sync Patreon cookies`

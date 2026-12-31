@@ -9,7 +9,9 @@ const SYNC_SOON_ALARM = 'ytdm-sync-soon';
 const MIN_INTERVAL_MINUTES = 1;
 const DEFAULT_SETTINGS = { serverUrl: '', intervalMinutes: 30, enabled: true, syncPatreon: false, showYouTubeButton: true };
 const YOUTUBE_ORIGINS = ['*://*.youtube.com/*'];
-const PATREON_ORIGINS = ['*://*.patreon.com/*'];
+// Firefox refuses to request *:// unless the manifest has it in one pattern, and
+// optional_host_permissions lists http and https separately.
+const PATREON_ORIGINS = ['http://*.patreon.com/*', 'https://*.patreon.com/*'];
 const SOURCE = `${globalThis.navigator?.userAgent.includes('Firefox') ? 'Firefox' : 'Chrome'} extension`;
 
 // Cookies YouTube only sets for a signed-in session. Their presence gates a push (so signing

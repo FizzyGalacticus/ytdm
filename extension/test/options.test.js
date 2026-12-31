@@ -111,6 +111,16 @@ test('save stops when host access is refused', async () => {
     assert.match(elements.saveStatus.textContent, /Access to http:\/\/10\.0\.0\.5:9000 is needed/);
 });
 
+test('save shows why asking for access failed', async () => {
+    const { elements, storage, run } = await loadOptions({ storage: { serverUrl: SERVER_URL } });
+    run("PATREON_ORIGINS.splice(0, 2, '*://*.patreon.com/*')");
+    elements.syncPatreon.checked = true;
+    await elements.saveBtn.click();
+
+    assert.equal(storage.syncPatreon, undefined);
+    assert.match(elements.saveStatus.textContent, /^Not saved: Cannot request origin permission/);
+});
+
 test('save reports a failed sync', async () => {
     const { elements } = await loadOptions({
         storage: { serverUrl: SERVER_URL },
@@ -215,7 +225,7 @@ test('enabling Patreon sync asks for patreon.com access and is saved', async () 
     await elements.saveBtn.click();
     await elements.saveBtn.click();
     assert.deepEqual(calls.permissionRequests, [
-        { origins: ['http://nas.local/*', '*://*.patreon.com/*'] },
+        { origins: ['http://nas.local/*', 'http://*.patreon.com/*', 'https://*.patreon.com/*'] },
         { origins: ['http://nas.local/*'] },
     ]);
     assert.equal(storage.syncPatreon, true);

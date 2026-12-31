@@ -215,9 +215,15 @@ const createFakeExt = ({ cookies, storage, hasServerAccess, hasYouTubeAccess, ha
         permissions: {
             contains: async ({ origins }) => ({
                 '*://*.youtube.com/*': hasYouTubeAccess,
-                '*://*.patreon.com/*': hasPatreonAccess,
+                'http://*.patreon.com/*': hasPatreonAccess,
+                'https://*.patreon.com/*': hasPatreonAccess,
             })[origins[0]] ?? hasServerAccess,
             request: async (permissions) => {
+                // Firefox's rule: each origin must fit in a single pattern from the manifest.
+                const refused = permissions.origins.find((origin) => !/^https?:/.test(origin) && origin !== '*://*.youtube.com/*');
+                if (refused) {
+                    throw new Error(`Cannot request origin permission for ${refused} since it was not declared in the manifest`);
+                }
                 // Copied out of the vm realm so deepStrictEqual compares it by value.
                 calls.permissionRequests.push(JSON.parse(JSON.stringify(permissions)));
 
