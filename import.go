@@ -25,8 +25,8 @@ import (
 // the channel's videos: exactly, when the file, its tags, or its .info.json name the video,
 // or else by title and length against everything the channel has published. A match is
 // renamed like a download, gets the companion files it lacks, and is tracked from then on.
-// Anything uncertain waits for the user. Of two copies of one video the better one is kept,
-// and the other is deleted; that's the only thing deleted without asking.
+// Anything uncertain waits for the user. Of two copies of one video one is kept
+// (the better, or Patreon's over YouTube's), and the other is deleted; that's the only thing deleted without asking.
 
 const (
 	importScanInterval = time.Minute
@@ -670,16 +670,22 @@ func (im importer) identify(ch storage.Channel, f localFile, l *importListing) (
 			perSource[c.Source]++
 		}
 		if perSource[siteYouTube] <= 1 && perSource[sitePatreon] <= 1 {
-			// On both sites it's the same video: use the copy ytdm has, or the preferred one.
+			// On both sites it's the same video: use the one that's uncensored if the file is,
+			// then the copy ytdm has, or Patreon's.
+			uncensored := slices.ContainsFunc(f.titles, isUncensored)
 			slices.SortStableFunc(certain, func(a, b scored) int {
 				rank := func(c scored) int {
+					r := 2
 					switch {
 					case downloaded[c.ID]:
-						return 0
-					case (c.Source == sitePatreon) == ch.PreferPatreon:
-						return 1
+						r = 0
+					case c.Source == sitePatreon:
+						r = 1
 					}
-					return 2
+					if isUncensored(c.Title) != uncensored {
+						r += 3
+					}
+					return r
 				}
 				return rank(a) - rank(b)
 			})
@@ -791,6 +797,8 @@ func (im importer) keepBetterCopy(ch storage.Channel, f localFile, existing stor
 		return ask("ytdm already has this video, but the copies' quality can't be compared")
 	case absInt(f.duration-media.seconds) > sameLengthSeconds:
 		return ask("ytdm already has this video, but the copies differ in length")
+	case slices.ContainsFunc(f.titles, isUncensored) != isUncensored(existing.Title):
+		return ask("ytdm already has this video, but only one of the copies is marked uncensored")
 	}
 
 	if compareQuality(f.quality, media.quality) > 0 {
@@ -817,7 +825,7 @@ func (im importer) deleteFile(ch storage.Channel, f localFile) error {
 	return im.store.DeleteImportFile(ch.ID, f.name)
 }
 
-// settleDuplicates keeps the better copy of videos that were downloaded from both YouTube
+// settleDuplicates keeps Patreon's copy of videos that were downloaded from both YouTube
 // and Patreon, when it's certain that they're the same. Other pairs stay with the user.
 func (im importer) settleDuplicates() {
 	importShared.files.Lock()
@@ -841,12 +849,11 @@ func (im importer) settleDuplicates() {
 		// The files' own lengths, since the sites' can be missing.
 		mediaA, mediaB := probeMedia(findVideoFileForID(dir, a.ID)), probeMedia(findVideoFileForID(dir, b.ID))
 		if !mediaA.quality.known() || !mediaB.quality.known() ||
-			judgeDuplicate(compareTitles(a.Title, b.Title), publishGap(a.PublishDate, b.PublishDate), mediaA.seconds, mediaB.seconds) != sameVideo {
+			judgeDuplicate(compareVideos(a, b), publishGap(a.PublishDate, b.PublishDate), mediaA.seconds, mediaB.seconds) != sameVideo {
 			continue
 		}
 		keep, drop := a, b
-		better := compareQuality(mediaA.quality, mediaB.quality)
-		if better < 0 || (better == 0 && ch.PreferPatreon && b.Source == sitePatreon) {
+		if b.Source == sitePatreon {
 			keep, drop = b, a
 		}
 		if err := im.downloader.dropDuplicate(im.store, keep, drop); err != nil {

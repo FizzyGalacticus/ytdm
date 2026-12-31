@@ -117,7 +117,7 @@ func (s *Storage) PurgeExpiredVideos(now time.Time, defaultRetentionDays int) (i
 	}
 	defer tx.Rollback()
 
-	stmt, err := tx.Prepare(`DELETE FROM videos WHERE id = ? AND status IN ('pending', 'pruned', 'downloaded')`)
+	stmt, err := tx.Prepare(`DELETE FROM videos WHERE id = ? AND (status IN ('pruned', 'downloaded') OR (status = 'pending' AND ` + notReplacing + `))`)
 	if err != nil {
 		return 0, err
 	}

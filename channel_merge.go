@@ -120,8 +120,8 @@ func (d *Downloader) moveChannelFiles(from storage.Channel, toName string) (undo
 }
 
 // matchExistingDuplicates compares a channel's Patreon videos with its YouTube ones, for
-// videos that didn't come from checking its links: merged from another channel or imported. Copies that are both on disk
-// are always left for the user to decide about.
+// videos that didn't come from checking its links: merged from another channel or imported.
+// Copies that are both on disk are left to settleDuplicates or the user.
 func matchExistingDuplicates(ch storage.Channel, store *storage.Storage, downloader *Downloader) {
 	videos, err := store.ChannelVideos(ch.ID)
 	if err != nil {
@@ -146,7 +146,10 @@ func matchExistingDuplicates(ch storage.Channel, store *storage.Storage, downloa
 			continue
 		}
 		bothOnDisk := v.Status == "downloaded" && other.Status == "downloaded"
-		if verdict == maybeDuplicate || bothOnDisk {
+		// Patreon's copy is still to be downloaded, and replaces YouTube's after that.
+		_, patreonLinked := ch.Link(sitePatreon)
+		replaceLater := patreonLinked && v.Status == "pending" && other.Status == "downloaded"
+		if verdict == maybeDuplicate || bothOnDisk || replaceLater {
 			if v.Status != "pruned" && other.Status != "pruned" && store.FlagDuplicate(v.ID, other.ID) == nil {
 				flagged++
 			}
@@ -154,9 +157,9 @@ func matchExistingDuplicates(ch storage.Channel, store *storage.Storage, downloa
 		}
 
 		// One of them isn't downloaded, so there's no file to lose: keep the one that is, or
-		// that was handled before, or else the preferred copy.
+		// that was handled before, or else Patreon's if it can be downloaded.
 		keep, drop := other, v
-		if other.Status == "pending" && (v.Status != "pending" || ch.PreferPatreon) {
+		if other.Status == "pending" && (v.Status != "pending" || patreonLinked) {
 			keep, drop = v, other
 		}
 		if drop.Status != "pending" || downloads.Has(drop.ID) {

@@ -744,3 +744,61 @@ func TestHandleDismissFeedVideo(t *testing.T) {
 		t.Errorf("expected 404 on re-dismiss of already-dismissed video, got %d", rec2.Code)
 	}
 }
+
+// A channel that's never pruned can still have single videos deleted.
+func TestDeleteChannelDownloadedVideo(t *testing.T) {
+	api := newLinkTestAPI(t)
+	now := time.Now()
+	if err := api.storage.AddChannel(storage.Channel{ID: "UCkeep", Name: "Keep", URL: "https://www.youtube.com/channel/UCkeep", DisablePruning: true}); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(api.config.DownloadDir, "Keep")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"ytvideo0001", "ytvideo0002"} {
+		if err := api.storage.MarkVideoAsDownloaded("UCkeep", id, id, now); err != nil {
+			t.Fatal(err)
+		}
+		for _, ext := range []string{".mp4", ".nfo", ".info.json", ".en.srt"} {
+			if err := os.WriteFile(filepath.Join(dir, "S2026E0101000000 V-"+id+ext), nil, 0644); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := api.storage.UpdateChannelDownloadedVideoPruning("UCkeep", "ytvideo0001", true); err != nil {
+		t.Fatal(err)
+	}
+	remove := func(channel, video string) int {
+		rec := httptest.NewRecorder()
+		api.handleChannelByID(rec, httptest.NewRequest(http.MethodDelete, "/api/channels/"+channel+"/videos/"+video, nil))
+		return rec.Code
+	}
+
+	downloads.Start(ActiveDownload{VideoID: "ytvideo0001", ScopeType: "channel", ScopeID: "UCkeep"})
+	code := remove("UCkeep", "ytvideo0001")
+	downloads.Finish("ytvideo0001")
+	if code != http.StatusConflict || len(listFileNames(dir)) != 8 {
+		t.Fatalf("while downloading: status = %d, files = %v", code, listFileNames(dir))
+	}
+
+	if code := remove("UCkeep", "ytvideo0001"); code != http.StatusOK {
+		t.Fatalf("status = %d", code)
+	}
+	files := listFileNames(dir)
+	if len(files) != 4 || !files["S2026E0101000000 V-ytvideo0002.mp4"] {
+		t.Errorf("files = %v", files)
+	}
+	ch, _ := api.storage.GetChannel("UCkeep")
+	if len(ch.DownloadedVideos) != 1 || ch.DownloadedVideos[0].ID != "ytvideo0002" {
+		t.Errorf("downloaded = %+v", ch.DownloadedVideos)
+	}
+	if !api.storage.IsVideoDownloaded("UCkeep", "ytvideo0001") {
+		t.Error("the deleted video would be downloaded again")
+	}
+	for _, target := range [][2]string{{"UCkeep", "ytvideo0001"}, {"UCkeep", "ytvideo0009"}, {"UCnone", "ytvideo0002"}} {
+		if code := remove(target[0], target[1]); code != http.StatusNotFound {
+			t.Errorf("%v: status = %d", target, code)
+		}
+	}
+}

@@ -151,11 +151,11 @@ func importChannel(tx *dbTx, ch Channel) error {
 	var channelPK int64
 	if err := tx.QueryRow(`INSERT INTO channels (
 		name, retention_days, disable_pruning, cutoff_date, video_quality,
-		video_format, download_shorts, skip_auto_download, thumbnail_url, disable_notifications, prefer_patreon
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
+		video_format, download_shorts, skip_auto_download, thumbnail_url, disable_notifications
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`,
 		ch.Name, ch.RetentionDays, ch.DisablePruning,
 		timeToNull(ch.CutoffDate), ch.VideoQuality, ch.VideoFormat, ch.DownloadShorts,
-		ch.SkipAutoDownload, ch.ThumbnailURL, ch.DisableNotifications, ch.PreferPatreon).Scan(&channelPK); err != nil {
+		ch.SkipAutoDownload, ch.ThumbnailURL, ch.DisableNotifications).Scan(&channelPK); err != nil {
 		return err
 	}
 

@@ -36,22 +36,32 @@ func TestJudgeDuplicate(t *testing.T) {
 		{"partly renamed", "I built a shed from scratch", "Building my dream shed", day, 600, 601, notDuplicate},
 		{"renamed, same day and length", "I built a huge shed", "Why I built a shed myself", day, 600, 601, maybeDuplicate},
 		{"unrelated", "Cooking pasta", "Building a Shed", 0, 600, 600, notDuplicate},
+		{"uncensored at the end", "My example video", "My example video (uncensored)", 2 * day, 600, 601, sameVideo},
+		{"uncensored at the start", "[UNCENSORED] My example video", "My example video", 2 * day, 600, 601, sameVideo},
+		{"uncensored in the middle", "My Un-Censored example video", "My example video (Censored)", 2 * day, 600, 601, sameVideo},
+		{"uncensored with more in it", "My example video (uncensored)", "My example video", 2 * day, 750, 600, sameVideo},
+		{"uncensored with much more in it", "My example video (uncensored)", "My example video", 2 * day, 1000, 600, maybeDuplicate},
+		{"uncensored on YouTube, other length", "My example video", "My example video (uncensored)", 2 * day, 600, 750, maybeDuplicate},
+		{"uncensored, far longer", "My example video (uncensored)", "My example video", 2 * day, 3000, 600, notDuplicate},
+		{"uncensored, other episode", "Homestead Life 12 (uncensored)", "Homestead Life 13", 0, 600, 600, notDuplicate},
 		{"no words", "🎉", "🎉", 0, 600, 600, notDuplicate},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := judgeDuplicate(compareTitles(tc.a, tc.b), tc.gap, tc.lengthA, tc.lengthB); got != tc.want {
-				t.Errorf("verdict = %d, want %d (%+v)", got, tc.want, compareTitles(tc.a, tc.b))
+			// The first is Patreon's.
+			m := compareVideos(storage.ChannelVideo{Title: tc.a, Source: sitePatreon}, storage.ChannelVideo{Title: tc.b, Source: siteYouTube})
+			if got := judgeDuplicate(m, tc.gap, tc.lengthA, tc.lengthB); got != tc.want {
+				t.Errorf("verdict = %d, want %d (%+v)", got, tc.want, m)
 			}
 		})
 	}
 }
 
 // newBothLinksChannel has one YouTube video, ytvideo0001, in the given state.
-func newBothLinksChannel(t *testing.T, status string, prefer bool) (*APIServer, storage.Channel) {
+func newBothLinksChannel(t *testing.T, status string) (*APIServer, storage.Channel) {
 	t.Helper()
 	api := newLinkTestAPI(t)
 	now := time.Now()
-	ch := storage.Channel{Name: "Both", PreferPatreon: prefer, Links: []storage.ChannelLink{
+	ch := storage.Channel{Name: "Both", Links: []storage.ChannelLink{
 		{Source: siteYouTube, ID: "UCboth", URL: "https://www.youtube.com/channel/UCboth"},
 		{Source: sitePatreon, ID: "patreon-77", URL: "https://www.patreon.com/both"},
 	}}
@@ -75,10 +85,10 @@ func patreonVideo(title string, seconds int) VideoInfo {
 }
 
 func TestMatchDuplicates(t *testing.T) {
+	patreonShort := patreonVideo("Building a Shed", 90)
 	for _, tc := range []struct {
 		name            string
 		status          string
-		prefer          bool
 		video           VideoInfo
 		wantKept        bool
 		wantReview      bool
@@ -86,15 +96,24 @@ func TestMatchDuplicates(t *testing.T) {
 		wantPrimaryYT   bool
 		wantStoredCount int
 	}{
-		{"downloaded copy wins", "downloaded", false, patreonVideo("Building a Shed (Early Access)", 601), false, false, true, true, 1},
-		{"first found wins", "pending", false, patreonVideo("Building a Shed", 601), false, false, true, true, 1},
-		{"Patreon preferred while pending", "pending", true, patreonVideo("Building a Shed", 601), true, false, true, false, 1},
-		{"Patreon preferred but YouTube downloaded", "downloaded", true, patreonVideo("Building a Shed", 601), true, true, false, true, 1},
-		{"uncertain", "downloaded", false, patreonVideo("Building a Shed", 630), true, true, false, true, 1},
-		{"extended cut", "downloaded", false, patreonVideo("Building a Shed (Extended)", 1200), true, false, false, true, 1},
+		{"replaces YouTube's while pending", "pending", patreonVideo("Building a Shed (Uncensored)", 601), true, false, true, false, 1},
+		{"YouTube's is downloaded", "downloaded", patreonVideo("Building a Shed (Uncensored)", 601), true, true, false, true, 1},
+		{"YouTube's is downloading", "downloading", patreonVideo("Building a Shed", 601), true, true, false, true, 1},
+		{"only downloaded on request", "pending", patreonShort, false, false, true, true, 1},
+		{"uncertain", "downloaded", patreonVideo("Building a Shed", 630), true, true, false, true, 1},
+		{"extended cut", "downloaded", patreonVideo("Building a Shed (Extended)", 1200), true, false, false, true, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			api, ch := newBothLinksChannel(t, tc.status, tc.prefer)
+			api, ch := newBothLinksChannel(t, tc.status)
+			if tc.video == patreonShort {
+				if err := api.storage.SetVideoDuration("ytvideo0001", 90); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.status == "downloading" {
+				downloads.Start(ActiveDownload{VideoID: "ytvideo0001", ScopeType: "channel", ScopeID: "UCboth"})
+				defer downloads.Finish("ytvideo0001")
+			}
 			keep, review := matchDuplicates(ch, []VideoInfo{tc.video}, api.storage, NewDownloader(api.config))
 			if (len(keep) == 1) != tc.wantKept || (len(review) == 1) != tc.wantReview {
 				t.Fatalf("keep = %v, review = %v", keep, review)
@@ -112,7 +131,7 @@ func TestMatchDuplicates(t *testing.T) {
 
 // The usual order: Patreon gets a video first and YouTube's copy shows up days later.
 func TestYouTubeCopyAppearingLater(t *testing.T) {
-	api, ch := newBothLinksChannel(t, "pending", false)
+	api, ch := newBothLinksChannel(t, "pending")
 	if err := api.storage.MarkVideoAsDownloaded("UCboth", "patreon-8", "Fixing the Roof (Early Access)", time.Now().AddDate(0, 0, -7)); err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +154,7 @@ func TestYouTubeCopyAppearingLater(t *testing.T) {
 }
 
 func TestLinkedVideoIsLeftToTheHealthyLink(t *testing.T) {
-	api, ch := newBothLinksChannel(t, "pending", true)
+	api, ch := newBothLinksChannel(t, "pending")
 	matchDuplicates(ch, []VideoInfo{patreonVideo("Building a Shed", 601)}, api.storage, NewDownloader(api.config))
 	youTubeCopy := []VideoInfo{{ID: "ytvideo0001", Title: "Building a Shed", PublishTime: time.Now()}}
 
@@ -154,7 +173,7 @@ func TestLinkedVideoIsLeftToTheHealthyLink(t *testing.T) {
 
 func TestResolveDuplicate(t *testing.T) {
 	setup := func(t *testing.T, patreonDownloaded bool) (*APIServer, string) {
-		api, _ := newBothLinksChannel(t, "downloaded", false)
+		api, _ := newBothLinksChannel(t, "downloaded")
 		video := storage.FeedVideo{ID: "patreon-5", Title: "Building a Shed", PublishedAt: time.Now()}
 		if err := api.storage.UpsertFeedVideo("UCboth", video); err != nil {
 			t.Fatal(err)

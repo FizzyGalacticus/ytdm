@@ -206,13 +206,24 @@ type PatreonStats struct {
 // GetPatreonVideos discovers a campaign's videos published after since. backlog widens the
 // listing for a link's first scan. known maps the Patreon IDs the channel already has to
 // the IDs their videos go by, and pending holds the ones still to be downloaded, which are
-// returned again so they keep getting queued.
-func (d *Downloader) GetPatreonVideos(link storage.ChannelLink, since time.Time, backlog bool, pending map[string]VideoInfo, known map[string]string) ([]VideoInfo, PatreonStats, error) {
-	return d.getPatreonVideos(channelListingMemory, time.Now(), link, since, backlog, pending, known)
+// returned again so they keep getting queued. older extends the scan past since.
+func (d *Downloader) GetPatreonVideos(link storage.ChannelLink, since time.Time, older olderVideos, backlog bool, pending map[string]VideoInfo, known map[string]string) ([]VideoInfo, PatreonStats, error) {
+	return d.getPatreonVideos(channelListingMemory, time.Now(), link, since, older, backlog, pending, known)
 }
 
-func (d *Downloader) getPatreonVideos(memory *listingMemory, now time.Time, link storage.ChannelLink, since time.Time, backlog bool, pending map[string]VideoInfo, known map[string]string) ([]VideoInfo, PatreonStats, error) {
+// olderVideos are the videos to return although they're older than the discovery window:
+// those published after since that wanted picks. The zero value is none.
+type olderVideos struct {
+	since  time.Time
+	wanted func(VideoInfo) bool
+}
+
+func (d *Downloader) getPatreonVideos(memory *listingMemory, now time.Time, link storage.ChannelLink, since time.Time, older olderVideos, backlog bool, pending map[string]VideoInfo, known map[string]string) ([]VideoInfo, PatreonStats, error) {
 	var stats PatreonStats
+	end := since // where the scan stops
+	if older.wanted != nil && older.since.Before(since) {
+		end = older.since
+	}
 	limit := channelListingLimit
 	if backlog && !since.IsZero() {
 		limit = patreonBacklogLimit
@@ -257,7 +268,10 @@ func (d *Downloader) getPatreonVideos(memory *listingMemory, now time.Time, link
 			continue
 		}
 		if date, ok := memory.knownDate(postID); ok && !date.After(since) {
-			break
+			if !date.After(end) {
+				break
+			}
+			continue
 		}
 		if memory.isUnavailable(postID, now) {
 			if memory.isLocked(postID) {
@@ -275,7 +289,7 @@ func (d *Downloader) getPatreonVideos(memory *listingMemory, now time.Time, link
 			memory.rememberUnavailable(postID, now)
 			continue
 		}
-		if !post.Published.IsZero() && !post.Published.After(since) {
+		if !post.Published.IsZero() && !post.Published.After(end) {
 			memory.rememberOutsideWindow(postID, post.Published)
 			break
 		}
@@ -283,13 +297,17 @@ func (d *Downloader) getPatreonVideos(memory *listingMemory, now time.Time, link
 		found := 0
 		for _, video := range post.Videos {
 			// An embedded video keeps its own publish date, which can be older than the post's.
-			if video.PublishTime.After(since) {
+			if video.PublishTime.After(since) || (video.PublishTime.After(end) && older.wanted(video)) {
 				videos = append(videos, video)
 				found++
 			}
 		}
 		if found > 0 {
 			stats.WithVideo++
+			continue
+		}
+		if !post.Locked && !post.Published.IsZero() && !post.Published.After(since) {
+			memory.rememberOutsideWindow(postID, post.Published)
 			continue
 		}
 		// Not tracked anywhere, so remember not to look it up on every check. It's tried again

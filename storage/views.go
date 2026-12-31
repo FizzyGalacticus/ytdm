@@ -41,7 +41,7 @@ func (s *Storage) GetChannel(id string) (Channel, bool) {
 func (s *Storage) queryChannels(whereClause string, args ...any) ([]Channel, error) {
 	query := `SELECT c.id, c.name, c.retention_days,
 		c.disable_pruning, c.cutoff_date, c.video_quality, c.video_format, c.download_shorts,
-		c.skip_auto_download, c.thumbnail_url, c.disable_notifications, c.prefer_patreon
+		c.skip_auto_download, c.thumbnail_url, c.disable_notifications
 		FROM channels c` + whereClause + `
 		ORDER BY c.id`
 	rows, err := s.db.Query(query, args...)
@@ -60,7 +60,7 @@ func (s *Storage) queryChannels(whereClause string, args ...any) ([]Channel, err
 		var cutoffDate sql.NullString
 		if err := rows.Scan(&r.pk, &r.ch.Name, &r.ch.RetentionDays,
 			&r.ch.DisablePruning, &cutoffDate, &r.ch.VideoQuality, &r.ch.VideoFormat, &r.ch.DownloadShorts,
-			&r.ch.SkipAutoDownload, &r.ch.ThumbnailURL, &r.ch.DisableNotifications, &r.ch.PreferPatreon); err != nil {
+			&r.ch.SkipAutoDownload, &r.ch.ThumbnailURL, &r.ch.DisableNotifications); err != nil {
 			return nil, err
 		}
 		r.ch.CutoffDate = nullToTime(cutoffDate)

@@ -3,26 +3,27 @@
 [![Tests](https://github.com/FizzyGalacticus/ytdm/actions/workflows/test-and-publish.yml/badge.svg)](https://github.com/FizzyGalacticus/ytdm/actions/workflows/test-and-publish.yml)
 [![Coverage](https://codecov.io/gh/FizzyGalacticus/ytdm/branch/master/graph/badge.svg)](https://codecov.io/gh/FizzyGalacticus/ytdm)
 
-Automated YouTube video downloader with channel monitoring, retention management, and a web interface.
+Automated YouTube and Patreon video downloader with channel monitoring, retention management, and a web interface.
 
 ## Features
 
 - Monitor YouTube channels and Patreon creators, and automatically download new videos
-- Give a channel both a YouTube and a Patreon link to keep its videos together
+- Download individual YouTube videos and Patreon posts
+- Give a channel both a YouTube and a Patreon link to keep its videos together, without storing the same video twice
 - Per-channel and per-video retention policies with cutoff dates
 - Web UI for configuration and management
 - Channels list sorted alphabetically with expandable downloaded-video panels
 - Download status indicator for individually tracked videos
 - Color-coded scoped logs with channel/video filtering
 - REST API for programmatic control
-- Cookie support for bypassing rate limits, with a Firefox/Chrome extension that keeps them synced automatically
+- Cookie support for bypassing YouTube's rate limits and downloading the Patreon posts your membership includes, with a Firefox/Chrome extension that keeps them synced automatically
 - Automatic yt-dlp updates
 - Docker support with multi-stage builds
 - Concurrent downloads with configurable limits
 - SQLite (default) or PostgreSQL storage, with a command to move data between them
 - Webhook notifications (ntfy or generic JSON) for new videos, pending videos, failures, and expiring cookies
 - Subtitle files saved next to each download (uploaded subtitles, or YouTube's automatic captions as a fallback)
-- [SponsorBlock](https://sponsor.ajay.app/) segments (sponsor reads, intros, self-promotion and so on) added to every download as `[SponsorBlock]: ...` chapters. Nothing is cut from the video, and if the SponsorBlock API is unreachable the video is downloaded without them
+- [SponsorBlock](https://sponsor.ajay.app/) segments (sponsor reads, intros, self-promotion and so on) added to every YouTube download as `[SponsorBlock]: ...` chapters. Nothing is cut from the video, and if the SponsorBlock API is unreachable the video is downloaded without them
 - Live download queue with per-download progress in the web UI
 - `/health` endpoint for container health checks
 
@@ -122,6 +123,8 @@ Each channel can override the global retention with its own retention period and
 - **Keep indefinitely (disable pruning)**: Skip automatic pruning for this channel/video entry
 - **Cutoff Date**: Only download videos published on or after this date
 
+To delete a single video from a channel, including one that's kept indefinitely, open the channel's video list and use the video's trash button. All files with its ID in their name are removed, and it isn't downloaded again.
+
 Channel monitoring discovery behavior:
 
 - If `cutoff_date` is set: videos on/after `cutoff_date` are eligible for first-time download (cutoff-first backlog behavior)
@@ -139,11 +142,13 @@ If you already added a creator as two channels, open **Edit** on the one to keep
 When a channel has both links, videos that are on both sites are matched so they aren't stored twice:
 
 - A YouTube video embedded in a Patreon post is an exact match.
-- Separate uploads count as the same video when their titles match (ignoring words like "early access" or "ad-free"), their lengths are within 5 seconds, and they were published within 30 days of each other. The copy found first is used and the other isn't downloaded. Turn on **Prefer the Patreon copy** in the channel's settings to use Patreon's when neither is downloaded yet.
-- Less certain matches are downloaded and listed under **Possible Duplicates** on the Channels tab, where you can keep one copy or both. If Patreon is preferred but the YouTube copy is already downloaded, the pair is listed there too.
+- Separate uploads count as the same video when their titles match (ignoring words like "early access", "ad-free", or "uncensored", anywhere in the title), their lengths are within 5 seconds, and they were published within 30 days of each other. Patreon's copy is always preferred: if YouTube's was found first, Patreon's is still downloaded and then replaces it. YouTube's is used when Patreon's can't be: its post is locked, the Patreon link is failing, or it's under 2 minutes long (those are only downloaded on request).
+- Less certain matches are downloaded and listed under **Possible Duplicates** on the Channels tab, where you can keep one copy or both.
+- If Patreon's copy is marked "uncensored" and YouTube's isn't, their lengths may differ by up to a quarter, since censoring can cut scenes. Up to half counts as a less certain match.
+- When you add a Patreon link to a channel, its first scan also looks for uncensored copies of the YouTube videos you already have, even ones from before the cutoff date or retention period. They're downloaded and replace YouTube's. Other posts from before that aren't downloaded.
 - Similar titles with clearly different lengths, such as an extended cut, are both kept.
 
-When both copies end up downloaded and they're certainly the same video, ytdm keeps the one of higher quality and deletes the other. Quality is compared by resolution, then frame rate, then video bitrate (allowing for more efficient codecs like AV1); differences under 10% don't count. Equal copies are decided by the channel's preferred site. If ytdm isn't certain, both stay until you choose. Pairs you chose to keep are left alone.
+When both copies end up downloaded and they're certainly the same video, ytdm keeps Patreon's and deletes YouTube's, whatever their quality. If ytdm isn't certain, both stay until you choose. Pairs you chose to keep are left alone.
 
 How new channel videos are found:
 
@@ -165,9 +170,9 @@ Videos you downloaded by other means can be handed over to ytdm. Put them direct
 
 A matched file is renamed to ytdm's naming along with its `.nfo`, subtitles, and images. Whatever is missing (`.nfo`, thumbnail, subtitles, `.info.json`) is added; files you already had are kept. From then on the video is managed like a download. **That includes retention, counted from the day of the import**: with a 7-day retention, an imported video is deleted a week later. Set the channel to keep videos indefinitely first if you don't want that, or lock individual videos in the channel's video list.
 
-Files without a certain match are looked at again every 6 hours, and right after you add a link to the channel or merge it with another. Until then they are listed under **Files to Import** on the Channels tab, where you can pick a suggestion, paste the video's address, leave the file alone, or delete it.
+Files without a certain match are looked at again every 6 hours, and right after you add a link to the channel or merge it with another. Until then they are listed under **Files to Import** inside their channel on the Channels tab (**Files to Import Only** shows just the channels that have some), where you can pick a suggestion, paste the video's address, leave the file alone, or delete it.
 
-If a file is another copy of a video ytdm already has, **the one of higher quality is kept and the other is deleted**, along with its companion files. When there's no real difference, ytdm's copy stays. This ignores the channel's quality setting: a 1080p file replaces a 480p download. If the copies differ in length by more than 5 seconds or can't be compared, both are kept and listed under **Possible Duplicates** for you to choose. If you keep both there, retention still removes them together when your file's name contains the video's ID.
+If a file is another copy of a video ytdm already has, **the one of higher quality is kept and the other is deleted**, along with its companion files. Quality is compared by resolution, then frame rate, then video bitrate (allowing for more efficient codecs like AV1); differences under 10% don't count. When there's no real difference, ytdm's copy stays. This ignores the channel's quality setting: a 1080p file replaces a 480p download. If the copies differ in length by more than 5 seconds, can't be compared, or only one is marked "uncensored", both are kept and listed under **Files to Import** in the channel for you to choose. If you keep both there, retention still removes them together when your file's name contains the video's ID.
 
 Matching by title needs `ffprobe`, which comes with ffmpeg. Turn the whole feature off with **Import videos already in channel folders** in the configuration (`import_files`).
 
@@ -176,7 +181,7 @@ Matching by title needs `ffprobe`, which comes with ffmpeg. Turn the whole featu
 YouTube may require authentication to avoid rate limiting, and Patreon needs it for anything that isn't public. Each site's cookies are stored separately (`data/cookies.txt` and `data/cookies-patreon.txt`), and saving one site's cookies never touches the other's. Three options:
 
 ### 1. Browser Cookies (Automatic)
-Select browser in the Configuration tab. Requires the browser to be running and logged into YouTube.
+Select browser in the Configuration tab. Requires the browser to be running and logged into the sites you download from.
 
 ### 2. Paste Cookies (Manual)
 1. Export cookies using a browser extension (Cookie Editor, etc.)
@@ -208,7 +213,7 @@ Setup:
 2. Approve the permission prompt for the server's address.
 3. That's it. The toolbar popup shows the last sync and has a **Sync now** button, and a red `!` badge means the last sync failed. The ytdm web UI shows when cookies were last updated and by whom.
 
-**Adding videos from YouTube:** the extension also lets you add videos to ytdm with one click. A video is added to ytdm's individual videos, or filed under its channel if you already track that channel. Adding a video ytdm already has is harmless and just shows **Already in ytdm**.
+**Adding videos from YouTube:** the extension also lets you add videos to ytdm with one click. A video is added to ytdm's individual videos, or filed under its channel if you already track that channel. Adding a video ytdm already has is harmless and just shows **Already in ytdm**. For Patreon, add a post's address on the web UI's Videos tab.
 
 - **From feeds, search, channel pages, and the sidebar:** hover a video thumbnail and click the **+** in its top-left corner. The video isn't opened; the **+** turns into a check mark (or `!` with the reason on hover, if it failed).
 - **On a video's page:** click **Add to ytdm** next to **Subscribe** (on Shorts, or if YouTube's layout changes, it floats in the bottom-left corner).
@@ -255,7 +260,7 @@ On PostgreSQL, reads run in parallel over a small connection pool (up to 8 conne
 ### Moving between SQLite and PostgreSQL
 
 **From the web UI:** Configuration > Database has *Migrate to PostgreSQL* and *Migrate to SQLite* buttons. The migration runs while ytdm is up: writes pause for a moment while data is copied, then ytdm switches to the new database without a restart and keeps using it after restarts. The old database is left as it was. Choose a mode:
-- **Merge** (default): works whatever the target already holds. Channels and videos are matched by their YouTube IDs; ones only in the target are kept, and for ones in both, the current database's settings win. A video's status never goes backwards (pending < downloaded < pruned), so nothing already downloaded or pruned gets downloaded again. Merging twice is harmless.
+- **Merge** (default): works whatever the target already holds. Channels and videos are matched by their YouTube or Patreon IDs; ones only in the target are kept, and for ones in both, the current database's settings win. A video's status never goes backwards (pending < downloaded < pruned), so nothing already downloaded or pruned gets downloaded again. Merging twice is harmless.
 - **Replace:** deletes everything in the target, then copies the current database exactly.
 
 Migrating to Postgres needs its connection settings in the environment (restart after adding them). If `YTDM_DB_DRIVER` is set, the UI won't switch away from that backend, since it would win again on the next start.
@@ -354,6 +359,7 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 - `POST /api/channels/{id}/merge` - Move another channel into this one: `{"from": "<channel id>"}`. They can't both have a link for the same site
 - `DELETE /api/channels/{id}/links/{source}` - Remove a channel's `youtube` or `patreon` link. Its downloaded videos are kept, and its pending ones are dropped
 - `DELETE /api/channels/{id}` - Remove a channel
+- `DELETE /api/channels/{id}/videos/{videoId}` - Delete one of a channel's downloaded videos, files included. It isn't downloaded again
 
 ### Duplicates
 - `GET /api/duplicates` - Pairs of videos that may be the same one
@@ -369,7 +375,7 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 - `POST /api/videos` - Add a YouTube video or Patreon post (re-adding one that's already tracked is a no-op that returns `"already_tracked": true`)
 - `DELETE /api/videos/{id}` - Remove a video
 
-- `PUT /api/channels/{id}` - Update channel settings, including `disable_notifications` and `prefer_patreon`
+- `PUT /api/channels/{id}` - Update channel settings, including `disable_notifications`
 - `PUT /api/videos/{id}` - Update video settings
 
 ### Configuration
@@ -496,10 +502,12 @@ docker build -t ytdm:latest --no-cache .
     "cutoff_date": "2024-01-01T00:00:00Z"
   }
   ```
+  - `url` is a YouTube channel or a Patreon creator's page.
   - `cutoff_date` (optional): Don't download videos published before this date
   - `links` (optional, instead of or along with `url`): `[{"url": "https://youtube.com/@channelname"}, {"url": "https://www.patreon.com/creator"}]`, at most one per site
 - `POST /api/channels/{id}/links` and `DELETE /api/channels/{id}/links/{source}` - Add or remove a link
 - `DELETE /api/channels/{id}` - Remove a channel
+- `DELETE /api/channels/{id}/videos/{videoId}` - Delete one of a channel's downloaded videos, files included. It isn't downloaded again
 
 ### Videos
 
@@ -512,6 +520,7 @@ docker build -t ytdm:latest --no-cache .
     "retention_days": 90
   }
   ```
+  - `url` is a YouTube video or a Patreon post (`https://www.patreon.com/posts/...`).
   - `added_date` is set automatically when omitted.
   - Re-adding a video that's already tracked (individually, or downloaded/pruned under a tracked channel) changes nothing and returns `"already_tracked": true` with a message.
 - `DELETE /api/videos/{id}` - Remove a video
@@ -567,6 +576,7 @@ Downloaded videos are organized by channel, named so a Jellyfin/Kodi **TV Shows*
     └── ...
 ```
 
+- The ID at the end of a name is YouTube's, or `patreon-<post number>` for a Patreon video.
 - The season is the upload year and the episode number is the upload time (`MMDDhhmmss`, UTC), so several uploads on the same day don't collapse into one episode. (Jellyfin identifies date-named files by air date alone and merges same-day uploads into "versions" of a single episode.) Videos without an upload time get a stable per-video number for the time-of-day digits.
 - The `.nfo` is named after the video file, which is what Jellyfin reads, and uses Jellyfin/Kodi's `<episodedetails>` format. Its local `<thumb>` is an absolute path as the media server sees it (see `media_server_download_dir`).
 - Videos downloaded before this naming (`YYYY-MM-DD <Title>-<id>.mp4`, with `.info.nfo` metadata) are left exactly as they are, so media servers don't re-index them as new items. ytdm still tracks, checks and prunes them; all file matching is by video ID.

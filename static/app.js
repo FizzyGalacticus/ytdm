@@ -41,7 +41,7 @@ let knownLogScopes = [];
 let _currentVideoGroups = {};
 let _currentSingletonVideos = {};
 let _trackedChannelIDs = new Set();
-let _pendingFilterActive = false;
+let _channelFilter = ''; // '', 'pending', or 'imports'
 let _feedVideoLookup = {};
 let _channelsByID = {};
 let _videosByID = {};
@@ -54,6 +54,7 @@ const _expandedCollapseIDs = new Set();
 // skips re-rendering when these are unchanged, so the DOM (focus, selection, hover,
 // in-flight animations) is left alone when nothing actually changed.
 let _lastChannelsRenderKey = null;
+let _lastChannelsBody = null;
 let _lastVideosRenderKey = null;
 
 document.addEventListener('show.bs.collapse', (e) => {
@@ -87,13 +88,17 @@ const restoreCollapseState = (container) => {
     });
 };
 
-function togglePendingFilter() {
-    _pendingFilterActive = !_pendingFilterActive;
-    const btn = document.getElementById('filterPendingBtn');
-    if (btn) {
-        btn.classList.toggle('btn-outline-warning', !_pendingFilterActive);
-        btn.classList.toggle('btn-warning', _pendingFilterActive);
+function setChannelFilter(filter) {
+    _channelFilter = filter;
+    for (const [id, name, color] of [['filterPendingBtn', 'pending', 'warning'], ['filterImportsBtn', 'imports', 'info']]) {
+        const btn = document.getElementById(id);
+        btn.classList.toggle(`btn-outline-${color}`, filter !== name);
+        btn.classList.toggle(`btn-${color}`, filter === name);
     }
+}
+
+function toggleChannelFilter(filter) {
+    setChannelFilter(_channelFilter === filter ? '' : filter);
     loadChannels();
 }
 
@@ -470,8 +475,23 @@ function renderChannelLink(link) {
 async function loadChannels() {
     try {
         const response = await fetch(`${API_BASE}/channels`);
-        const body = await response.text();
-        const renderKey = `${_pendingFilterActive}|${body}`;
+        renderChannels(await response.text());
+    } catch (error) {
+        channelsFailed(error);
+    }
+}
+
+function channelsFailed(error) {
+    console.error('Failed to load channels:', error);
+    _lastChannelsRenderKey = null;
+    document.getElementById('channelsList').innerHTML = '<p class="text-danger">Failed to load channels</p>';
+}
+
+// Draw the channel list from the server's answer, along with the files in _imports
+function renderChannels(body) {
+    try {
+        _lastChannelsBody = body;
+        const renderKey = `${_channelFilter}|${_lastImportsKey}|${body}`;
         if (renderKey === _lastChannelsRenderKey) return;
         const data = JSON.parse(body);
         _lastChannelsRenderKey = data.success ? renderKey : null;
@@ -488,16 +508,17 @@ async function loadChannels() {
                     _feedVideoLookup[`${ch.id}/${fv.id}`] = { channelName: ch.name || ch.id, title: fv.title || fv.id };
                 }
             }
-            const channels = _pendingFilterActive
-                ? allChannels.filter(ch => {
-                    const feedVideos = (ch.feed_videos || []).filter(fv => ch.download_shorts || !fv.is_short);
-                    return feedVideos.length > 0;
-                })
-                : allChannels;
+            const importsHtml = renderImportsByChannel();
+            const channels = allChannels.filter(ch => {
+                if (_channelFilter === 'imports') return importsHtml[ch.id];
+                if (_channelFilter !== 'pending') return true;
+                return (ch.feed_videos || []).some(fv => ch.download_shorts || !fv.is_short);
+            });
+            const typed = typedImportAddresses();
             if (allChannels.length === 0) {
                 document.getElementById('channelsList').innerHTML = '<p class="text-muted">No channels configured</p>';
             } else if (channels.length === 0) {
-                document.getElementById('channelsList').innerHTML = '<p class="text-muted">No channels with pending videos</p>';
+                document.getElementById('channelsList').innerHTML = `<p class="text-muted">No channels with ${_channelFilter === 'imports' ? 'files to import' : 'pending videos'}</p>`;
             } else {
                 document.getElementById('channelsList').innerHTML = channels.map((ch) => {
                     const cutoffText = ch.cutoff_date && ch.cutoff_date !== '0001-01-01T00:00:00Z' 
@@ -573,7 +594,21 @@ async function loadChannels() {
                         </div>
                     `;
 
-                    const childrenHtml = feedVideosHtml + (downloadedVideos.length === 0
+                    const importCount = importsHtml[ch.id] ? importsHtml[ch.id].length : 0;
+                    const importsSection = importCount === 0 ? '' : `
+                        <div class="mt-2 mb-3">
+                            <div class="small text-info fw-bold mb-1 d-flex justify-content-between align-items-center">
+                                <span><i class="bi bi-file-earmark-play me-1"></i>Files to Import (${importCount})</span>
+                                <button class="btn btn-outline-secondary btn-sm" onclick="scanImports()">
+                                    <i class="bi bi-arrow-clockwise"></i> Check again
+                                </button>
+                            </div>
+                            <div class="small text-muted mb-2">ytdm found these videos in this channel's folder but isn't sure what to do with them. Nothing happens to a file until you decide.</div>
+                            ${importsHtml[ch.id].join('')}
+                        </div>
+                    `;
+
+                    const childrenHtml = importsSection + feedVideosHtml + (downloadedVideos.length === 0
                         ? '<div class="text-muted small py-2">No downloaded videos tracked for this channel yet</div>'
                         : downloadedVideos.map((video) => `
                             <div class="d-flex justify-content-between align-items-center border-bottom py-2">
@@ -585,6 +620,9 @@ async function loadChannels() {
                                     ${videoPageLink(video.id)}
                                     <button class="btn btn-sm ${video.disable_pruning ? 'btn-outline-warning' : 'btn-outline-secondary'}" onclick="setChannelVideoPruning('${ch.id}', '${video.id}', ${!video.disable_pruning})" title="${video.disable_pruning ? 'Click to re-enable pruning' : 'Click to keep this video indefinitely'}">
                                         <i class="bi ${video.disable_pruning ? 'bi-unlock' : 'bi-lock'}"></i>
+                                    </button>
+                                    <button class="btn btn-outline-danger btn-sm" onclick="deleteChannelVideo('${ch.id}', '${video.id}')" title="Delete this video. It won't be downloaded again" aria-label="Delete ${attr(video.title || video.id)}">
+                                        <i class="bi bi-trash"></i>
                                     </button>
                                 </div>
                             </div>
@@ -604,6 +642,7 @@ async function loadChannels() {
                                     <span class="badge bg-secondary ms-2">${ch.retention_days || 'default'} days</span>
                                     <span class="badge bg-dark ms-2">${downloadedCount} downloaded</span>
                                     ${pendingCount > 0 ? `<span class="badge bg-warning text-dark ms-2" title="${pendingCount} video(s) tracked but not yet downloaded"><i class="bi bi-hourglass-split me-1"></i>${pendingCount} pending</span>` : ''}
+                                    ${importCount > 0 ? `<span class="badge bg-info text-dark ms-2" title="${importCount} file(s) in this channel's folder need a decision"><i class="bi bi-file-earmark-play me-1"></i>${importCount} to import</span>` : ''}
                                     ${ch.skip_auto_download ? '<span class="badge bg-secondary ms-2" title="New videos are tracked but not downloaded automatically">Manual</span>' : ''}
                                     ${cutoffText}
                                     ${qualityText}
@@ -636,11 +675,11 @@ async function loadChannels() {
                     `;
                 }).join('');
                 restoreCollapseState(document.getElementById('channelsList'));
+                restoreImportAddresses(typed);
             }
         }
     } catch (error) {
-        _lastChannelsRenderKey = null;
-        document.getElementById('channelsList').innerHTML = '<p class="text-danger">Failed to load channels</p>';
+        channelsFailed(error);
     }
 }
 
@@ -652,7 +691,7 @@ async function loadDuplicates() {
         const response = await fetch(`${API_BASE}/duplicates`);
         const data = await response.json();
         _duplicates = (data.success && data.data) || [];
-        toggleDuplicatesCard();
+        document.getElementById('duplicatesCard').classList.toggle('d-none', _duplicates.length === 0);
         document.getElementById('duplicatesList').innerHTML = _duplicates.map(renderDuplicate).join('');
     } catch (error) {
         console.error('Failed to load duplicates:', error);
@@ -662,29 +701,52 @@ async function loadDuplicates() {
 let _imports = [];
 let _lastImportsKey = null;
 
-function toggleDuplicatesCard() {
-    const none = _duplicates.length === 0 && !_imports.some(file => file.duplicate_of);
-    document.getElementById('duplicatesCard').classList.toggle('d-none', none);
-}
-
 // Load the files in channel folders that ytdm couldn't import by itself
 async function loadImports() {
     try {
         const response = await fetch(`${API_BASE}/imports`);
         const data = await response.json();
         const files = (data.success && data.data) || [];
-        // Unchanged lists aren't drawn again, so an address being typed isn't lost.
         const key = JSON.stringify(files.map(file => ({ ...file, checked_at: null })));
         if (key === _lastImportsKey) return;
         _lastImportsKey = key;
         _imports = files;
-        const render = (wanted, html) => _imports.map((file, i) => (!!file.duplicate_of === wanted ? html(file, i) : '')).join('');
-        document.getElementById('importsList').innerHTML = render(false, renderImport);
-        document.getElementById('fileDuplicatesList').innerHTML = render(true, renderFileDuplicate);
-        document.getElementById('importsCard').classList.toggle('d-none', _imports.every(file => file.duplicate_of));
-        toggleDuplicatesCard();
+        document.getElementById('filterImportsBtn').classList.toggle('d-none', _imports.length === 0);
+        if (_imports.length === 0 && _channelFilter === 'imports') setChannelFilter('');
+        // The files are drawn with their channels, whose buttons refer to positions in _imports.
+        if (_lastChannelsBody !== null) renderChannels(_lastChannelsBody);
     } catch (error) {
         console.error('Failed to load files to import:', error);
+    }
+}
+
+// The HTML of each file that needs a decision, by the ID of the channel it was found in
+function renderImportsByChannel() {
+    const byChannel = {};
+    _imports.forEach((file, i) => {
+        (byChannel[file.channel_id] ||= []).push(file.duplicate_of ? renderFileDuplicate(file, i) : renderImport(file, i));
+    });
+    return byChannel;
+}
+
+// Addresses typed for files, kept while the channel list is drawn again
+function typedImportAddresses() {
+    return [...document.querySelectorAll('input[data-import-file]')].map(input => ({
+        file: input.dataset.importFile, value: input.value, focused: input === document.activeElement,
+        start: input.selectionStart, end: input.selectionEnd,
+    }));
+}
+
+function restoreImportAddresses(typed) {
+    const inputs = [...document.querySelectorAll('input[data-import-file]')];
+    for (const { file, value, focused, start, end } of typed) {
+        const input = inputs.find(el => el.dataset.importFile === file);
+        if (!input) continue;
+        input.value = value;
+        if (focused) {
+            input.focus({ preventScroll: true });
+            input.setSelectionRange(start, end);
+        }
     }
 }
 
@@ -710,12 +772,11 @@ function renderImport(file, index) {
         </div>`).join('');
     return `
         <div class="border-top border-secondary py-3">
-            <div class="small text-muted">${escapeHtml(file.channel_name)}</div>
             <strong class="text-break">${escapeHtml(file.name)}</strong>
             <div class="small text-muted mb-2">${formatLength(file.duration)} · ${formatFileSize(file.size)} · ${escapeHtml(file.reason)}</div>
             ${candidates}
             <div class="input-group input-group-sm mt-2">
-                <input type="text" class="form-control" id="importVideo-${index}" placeholder="Or paste the YouTube video or Patreon post address" aria-label="Video address for ${attr(file.name)}">
+                <input type="text" class="form-control" id="importVideo-${index}" data-import-file="${attr(`${file.channel_id}/${file.name}`)}" placeholder="Or paste the YouTube video or Patreon post address" aria-label="Video address for ${attr(file.name)}">
                 <button class="btn btn-outline-success" onclick="resolveImport(${index}, 'match')">Match</button>
             </div>
             <div class="mt-2">
@@ -730,7 +791,7 @@ function renderFileDuplicate(file, index) {
     return `
         <div class="border-top border-secondary py-3">
             <div class="d-flex justify-content-between align-items-center mb-2">
-                <span class="small text-muted">${escapeHtml(file.channel_name)} · ${escapeHtml(file.reason)}</span>
+                <span class="small text-muted">${escapeHtml(file.reason)}</span>
                 <button class="btn btn-success btn-sm flex-shrink-0" onclick="resolveImport(${index}, 'ignore')">Keep both</button>
             </div>
             <div class="row g-3">
@@ -780,7 +841,7 @@ async function resolveImport(index, action, candidate) {
     loadChannels();
 }
 
-document.querySelectorAll('.scan-imports-btn').forEach(button => button.addEventListener('click', async () => {
+async function scanImports() {
     try {
         const response = await fetch(`${API_BASE}/imports/scan`, { method: 'POST' });
         const data = await response.json();
@@ -789,7 +850,8 @@ document.querySelectorAll('.scan-imports-btn').forEach(button => button.addEvent
     } catch (error) {
         showToast('Failed to start', true);
     }
-}));
+}
+document.querySelectorAll('.scan-imports-btn').forEach(button => button.addEventListener('click', scanImports));
 
 function formatLength(seconds) {
     if (!seconds) return 'Unknown length';
@@ -1392,6 +1454,21 @@ async function setChannelVideoPruning(channelId, videoId, disablePruning) {
     }
 }
 
+async function deleteChannelVideo(channelId, videoId) {
+    const video = (_channelsByID[channelId]?.downloaded_videos || []).find(v => v.id === videoId);
+    if (!confirm(`Delete "${video?.title || videoId}"?\n\nIts files are removed from disk, and it won't be downloaded again. This can't be undone.`)) return;
+    try {
+        const response = await fetch(`${API_BASE}/channels/${channelId}/videos/${videoId}`, { method: 'DELETE' });
+        const data = await response.json();
+        showToast(data.success ? 'Video deleted' : (data.message || 'Failed to delete video'), !data.success);
+    } catch (error) {
+        showToast('Failed to delete video', true);
+    }
+    loadChannels();
+    loadDuplicates();
+    loadRecentDownloads();
+}
+
 function renderEditChannelLinks(ch) {
     const links = channelLinks(ch);
     document.getElementById('editChannelLinks').innerHTML = links.map(link => {
@@ -1502,7 +1579,7 @@ function openEditChannelModal(id) {
     }
     const { name, retention_days: retentionDays, disable_pruning: disablePruning, cutoff_date: cutoffDate,
         video_quality: videoQuality, video_format: videoFormat, download_shorts: downloadShorts,
-        skip_auto_download: skipAutoDownload, disable_notifications: disableNotifications, prefer_patreon: preferPatreon } = ch;
+        skip_auto_download: skipAutoDownload, disable_notifications: disableNotifications } = ch;
     document.getElementById('editChannelId').value = id;
     document.getElementById('editChannelName').value = name;
     document.getElementById('editChannelRetention').value = retentionDays || '';
@@ -1521,7 +1598,6 @@ function openEditChannelModal(id) {
     document.getElementById('editChannelDownloadShorts').checked = downloadShorts || false;
     document.getElementById('editChannelAutoDownload').checked = !skipAutoDownload;
     document.getElementById('editChannelNotify').checked = !disableNotifications;
-    document.getElementById('editChannelPreferPatreon').checked = !!preferPatreon;
     document.getElementById('editChannelLinkURL').value = '';
     renderEditChannelLinks(ch);
     renderMergeChoices(ch);
@@ -1550,7 +1626,6 @@ document.getElementById('saveChannelEditsBtn').addEventListener('click', async (
         download_shorts: downloadShorts,
         skip_auto_download: skipAutoDownload,
         disable_notifications: disableNotifications,
-        prefer_patreon: document.getElementById('editChannelPreferPatreon').checked,
     };
 
     // Only include cutoff date if it's set

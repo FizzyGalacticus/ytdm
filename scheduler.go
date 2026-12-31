@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -536,8 +537,28 @@ func checkAndQueueChannelLink(ctx context.Context, ch storage.Channel, link stor
 		var known map[string]string
 		var stats PatreonStats
 		known, feedErr = store.ChannelSourceVideos(ch.ID, sitePatreon)
+		var existing []storage.ChannelVideo
 		if feedErr == nil {
-			allFeedVideos, stats, feedErr = downloader.GetPatreonVideos(link, since, isNewChannel, pendingFeedVideos(store, ch.ID), known)
+			existing, feedErr = store.ChannelVideos(ch.ID)
+		}
+		if feedErr == nil {
+			pending := pendingFeedVideos(store, ch.ID)
+			// A new link also looks for uncensored copies of what the channel already has from
+			// YouTube, however old.
+			var older olderVideos
+			if reach := replaceableSince(existing); isNewChannel && !reach.IsZero() {
+				older = olderVideos{since: reach, wanted: func(video VideoInfo) bool {
+					return replacesDownloaded(ch, video, existing, store, downloader)
+				}}
+			}
+			allFeedVideos, stats, feedErr = downloader.GetPatreonVideos(link, since, older, isNewChannel, pending, known)
+			// Later scans don't reach those, so they're queued from storage until they're downloaded.
+			for id, video := range pending {
+				if storage.SourceForID(id) == sitePatreon && !video.PublishTime.After(since) &&
+					!slices.ContainsFunc(allFeedVideos, func(v VideoInfo) bool { return v.ID == id }) {
+					allFeedVideos = append(allFeedVideos, video)
+				}
+			}
 		}
 		if feedErr == nil {
 			backlogDone = stats.Complete

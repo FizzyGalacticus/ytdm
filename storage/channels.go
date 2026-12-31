@@ -187,9 +187,10 @@ func (s *Storage) RemoveFeedVideo(channelID, videoID string) error {
 // dropped here can legitimately resurface later (e.g. if retention widens).
 func (s *Storage) PruneFeedVideos(channelID string, cutoff time.Time) error {
 	// A video from a site the channel has no link for (a YouTube video embedded in a Patreon
-	// post) goes with whichever link is being checked.
+	// post) goes with whichever link is being checked. One that may replace a downloaded
+	// video stays until that's settled.
 	source := sourceIDFor(channelID)
-	_, err := s.db.Exec(`DELETE FROM videos WHERE status = 'pending' AND publish_date < ?
+	_, err := s.db.Exec(`DELETE FROM videos WHERE status = 'pending' AND publish_date < ? AND `+notReplacing+`
 		AND id IN (SELECT cv.video_id FROM channel_videos cv
 			JOIN channel_sources own ON own.channel_id = cv.channel_id
 			WHERE own.source_id = ? AND own.source_channel_id = ?)
@@ -199,6 +200,12 @@ func (s *Storage) PruneFeedVideos(channelID string, cutoff time.Time) error {
 		timeToNull(cutoff), source, channelID, source)
 	return err
 }
+
+// notReplacing is a condition for videos that aren't waiting to be compared with a
+// downloaded one.
+const notReplacing = `NOT EXISTS (
+	SELECT 1 FROM duplicate_reviews d JOIN videos o ON o.id = CASE WHEN d.video_id = videos.id THEN d.other_video_id ELSE d.video_id END
+	WHERE d.status = 'open' AND (d.video_id = videos.id OR d.other_video_id = videos.id) AND o.status = 'downloaded')`
 
 // AddPrunedVideo adds a video directly to a channel's pruned list without requiring it
 // to have been downloaded first. Used for shorts rejected at download time so they are
