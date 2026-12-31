@@ -164,8 +164,8 @@ Select browser in the Configuration tab. Requires the browser to be running and 
 
 ### 2. Paste Cookies (Manual)
 1. Export cookies using a browser extension (Cookie Editor, etc.)
-2. Paste Netscape format cookies in the Configuration tab
-3. Click "Save Pasted Cookies"
+2. Paste Netscape format cookies in the YouTube or Patreon box in the Configuration tab
+3. Click the save button under that box. Only that site's cookies are saved, so an export with every site's cookies works in either box
 
 Example format:
 ```
@@ -363,7 +363,7 @@ Use **Send test** in the UI (or `POST /api/notifications/test`) to send a sample
 - `POST /api/notifications/test` - Send a test notification. Body: `{"index": 0}` for a saved webhook, `{"webhook": {...}}` for unsaved settings, or empty for every saved webhook
 
 ### Cookies
-- `POST /api/cookies` - Save cookies: `{"cookie_text": "<netscape cookies>", "source": "Firefox extension"}` (`source` is optional and defaults to `web UI`). The text may hold YouTube cookies, Patreon cookies, or both; only the sites it contains are replaced
+- `POST /api/cookies` - Save cookies: `{"cookie_text": "<netscape cookies>", "source": "Firefox extension"}` (`source` is optional and defaults to `web UI`). The text may hold YouTube cookies, Patreon cookies, or both; only the sites it contains are replaced. Add `"site": "youtube"` or `"site": "patreon"` to save only that site's, and get an error if the text has none
 - `POST /api/cookies/clear` - Clear all cookies, or one site's with `{"site": "patreon"}`
 
 ### Browser Extension

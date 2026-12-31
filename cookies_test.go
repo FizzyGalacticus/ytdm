@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -177,5 +178,49 @@ func TestSiteForFailure(t *testing.T) {
 		if got := siteForFailure(stderr, post); got != want {
 			t.Errorf("siteForFailure(%q) = %q, want %q", stderr, got, want)
 		}
+	}
+}
+
+func TestSaveCookiesForOneSite(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("data", 0755); err != nil {
+		t.Fatal(err)
+	}
+	api := &APIServer{config: DefaultConfig()}
+	save := func(site, text string) int {
+		body, err := json.Marshal(map[string]string{"site": site, "cookie_text": text})
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		api.handleCookies(rec, httptest.NewRequest(http.MethodPost, "/api/cookies", bytes.NewReader(body)))
+		return rec.Code
+	}
+	const youTube = ".youtube.com\tTRUE\t/\tTRUE\t1800000000\tSID\tyt\n"
+	const patreon = ".patreon.com\tTRUE\t/\tTRUE\t1800000000\tsession_id\tpt\n"
+
+	if code := save(siteYouTube, youTube+patreon); code != http.StatusOK {
+		t.Fatalf("status = %d", code)
+	}
+	if _, err := os.Stat(patreonCookiesPath); !os.IsNotExist(err) {
+		t.Errorf("saving YouTube's cookies also wrote Patreon's: %v", err)
+	}
+	// Nothing that isn't Patreon's cookies may be saved, or replace YouTube's.
+	for _, bad := range []string{"not cookies", youTube, ""} {
+		if code := save(sitePatreon, bad); code != http.StatusBadRequest {
+			t.Errorf("saving %q as Patreon's: status = %d", bad, code)
+		}
+	}
+	if code := save(siteYouTube, "not cookies"); code != http.StatusBadRequest {
+		t.Errorf("text without cookies: status = %d", code)
+	}
+	if code := save("vimeo", youTube); code != http.StatusBadRequest {
+		t.Errorf("unknown site: status = %d", code)
+	}
+	if stored, err := os.ReadFile(youTubeCookiesPath); err != nil || !strings.Contains(string(stored), "SID\tyt") {
+		t.Errorf("YouTube's cookies = %q, %v", stored, err)
+	}
+	if code := save(sitePatreon, youTube+patreon); code != http.StatusOK || !strings.HasSuffix(api.config.YtDlp.PatreonCookiesFile, "cookies-patreon.txt") {
+		t.Errorf("status = %d, file %q", code, api.config.YtDlp.PatreonCookiesFile)
 	}
 }

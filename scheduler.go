@@ -546,7 +546,7 @@ func checkAndQueueChannelLink(ctx context.Context, ch storage.Channel, link stor
 				logScopef("channel", ch.ID, ch.Name, "More Patreon posts are left to look up; continuing at the next check")
 			}
 			if stats.Locked > 0 && !downloader.hasCookiesFor(sitePatreon) {
-				linkWarning = fmt.Sprintf("%d Patreon post(s) are locked. Sync or paste Patreon cookies to download the ones your membership includes.", stats.Locked)
+				linkWarning = fmt.Sprintf("%d Patreon post(s) are locked, and ytdm has no Patreon cookies. Turn on \"Also sync Patreon cookies\" in the browser extension's settings, or paste them under Configuration, to download the ones your membership includes.", stats.Locked)
 			}
 		}
 	} else {

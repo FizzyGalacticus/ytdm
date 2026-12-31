@@ -98,6 +98,16 @@ func splitCookiesBySite(text string) map[string]string {
 	return result
 }
 
+// hasCookieLines reports whether Netscape cookie text holds any cookies.
+func hasCookieLines(text string) bool {
+	for _, line := range strings.Split(text, "\n") {
+		if cookieLineFields(line) != nil {
+			return true
+		}
+	}
+	return false
+}
+
 // hasCookie reports whether Netscape cookie text holds a non-empty cookie for a site.
 func hasCookie(text, site, name string) bool {
 	for _, line := range strings.Split(text, "\n") {

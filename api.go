@@ -1288,6 +1288,7 @@ func (api *APIServer) handleCookies(w http.ResponseWriter, r *http.Request) {
 	type cookieRequest struct {
 		CookieText string `json:"cookie_text"`
 		Source     string `json:"source"` // who pushed the cookies, e.g. "Firefox extension"
+		Site       string `json:"site"`   // optional: save only this site's cookies
 	}
 
 	var req cookieRequest
@@ -1302,6 +1303,18 @@ func (api *APIServer) handleCookies(w http.ResponseWriter, r *http.Request) {
 	}
 
 	parts := splitCookiesBySite(req.CookieText)
+	if req.Site != "" {
+		if !slices.Contains(cookieSites, req.Site) {
+			api.sendError(w, http.StatusBadRequest, fmt.Sprintf("Unknown site %q", req.Site))
+			return
+		}
+		text := parts[req.Site]
+		if !hasCookieLines(text) {
+			api.sendError(w, http.StatusBadRequest, fmt.Sprintf("No %s cookies found in that text. Paste them in Netscape format", siteLabel(req.Site)))
+			return
+		}
+		parts = map[string]string{req.Site: text}
+	}
 	saved := []string{}
 	for _, site := range cookieSites {
 		text, ok := parts[site]

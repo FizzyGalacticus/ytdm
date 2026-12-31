@@ -1111,62 +1111,57 @@ function openScopedLogs(scopeType, scopeID, scopeName) {
     loadLogs();
 }
 
-// Save pasted cookies with confirmation
-document.getElementById('saveCookiesBtn').addEventListener('click', async () => {
-    const cookieText = document.getElementById('cookiesPaste').value.trim();
+// Save or clear one site's cookies
+document.querySelectorAll('.save-cookies-btn').forEach(button => button.addEventListener('click', async () => {
+    const { site } = button.dataset;
+    const label = sourceInfo(site).label;
+    const input = document.getElementById(`cookiesPaste-${site}`);
+    const cookieText = input.value.trim();
     if (!cookieText) {
-        showToast('Please paste some cookies first', true);
+        showToast(`Please paste some ${label} cookies first`, true);
         return;
     }
-
-    if (!confirm('Save these cookies? They replace the stored cookies for the sites they belong to.')) {
+    if (!confirm(`Save these cookies? They replace the stored ${label} cookies.`)) {
         return;
     }
+    if (await postCookies('/cookies', { cookie_text: cookieText, site }, `Failed to save ${label} cookies`)) {
+        showToast(`${label} cookies saved`);
+        input.value = '';
+    }
+}));
 
+document.querySelectorAll('.clear-cookies-btn').forEach(button => button.addEventListener('click', async () => {
+    const { site } = button.dataset;
+    const label = sourceInfo(site).label;
+    if (!confirm(`Clear the stored ${label} cookies? This cannot be undone.`)) {
+        return;
+    }
+    if (await postCookies('/cookies/clear', { site }, `Failed to clear ${label} cookies`)) {
+        showToast(`${label} cookies cleared`);
+        document.getElementById(`cookiesPaste-${site}`).value = '';
+    }
+}));
+
+async function postCookies(path, body, failure) {
     try {
-        const response = await fetch(`${API_BASE}/cookies`, {
+        const response = await fetch(`${API_BASE}${path}`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ cookie_text: cookieText })
+            body: JSON.stringify(body)
         });
         const data = await response.json();
-        if (data.success) {
-            showToast('Cookies saved successfully!');
-            document.getElementById('cookiesPaste').value = '';
-            loadStatus();
-            loadConfig();
-        } else {
-            showToast(data.message || 'Failed to save cookies', true);
+        if (!data.success) {
+            showToast(data.message || failure, true);
+            return false;
         }
     } catch (error) {
-        showToast('Failed to save cookies', true);
+        showToast(failure, true);
+        return false;
     }
-});
-
-// Clear all cookies
-document.getElementById('clearCookiesBtn').addEventListener('click', async () => {
-    if (!confirm('Are you sure you want to clear all cookies? This cannot be undone.')) {
-        return;
-    }
-
-    try {
-        const response = await fetch(`${API_BASE}/cookies/clear`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' }
-        });
-        const data = await response.json();
-        if (data.success) {
-            showToast('All cookies cleared!');
-            document.getElementById('cookiesPaste').value = '';
-            loadStatus();
-            loadConfig();
-        } else {
-            showToast(data.message || 'Failed to clear cookies', true);
-        }
-    } catch (error) {
-        showToast('Failed to clear cookies', true);
-    }
-});
+    loadConfig();
+    loadStatus();
+    return true;
+}
 
 // Add channel
 document.getElementById('addChannelForm').addEventListener('submit', async (e) => {

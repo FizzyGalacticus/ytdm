@@ -573,13 +573,26 @@
                                                     <small class="text-muted">Extract cookies from your browser</small>
                                                 </div>
                                                 <div class="col-12">
-                                                    <label for="cookiesPaste" class="form-label">Or Paste Cookies (Netscape Format)</label>
-                                                    <textarea class="form-control" id="cookiesPaste" rows="6" placeholder="# Netscape HTTP Cookie File&#10;# Paste your cookies here...&#10;.youtube.com	TRUE	/	TRUE	1800000000	COOKIE_NAME	cookie_value"></textarea>
-                                                    <small class="text-muted">Paste the contents of a Netscape format cookies file, for YouTube, Patreon, or both</small>
-                                                    <div class="mt-2">
-                                                        <button type="button" class="btn btn-sm btn-secondary" id="saveCookiesBtn"><i class="bi bi-save"></i> Save Pasted Cookies</button>
-                                                        <button type="button" class="btn btn-sm btn-danger" id="clearCookiesBtn"><i class="bi bi-trash"></i> Clear All Cookies</button>
+                                                    <p class="mb-2">Or Paste Cookies (Netscape Format)</p>
+                                                    <div class="row g-3">
+                                                        <div class="col-md-6">
+                                                            <label for="cookiesPaste-youtube" class="form-label">YouTube Cookies</label>
+                                                            <textarea class="form-control" id="cookiesPaste-youtube" rows="6" spellcheck="false" placeholder="# Netscape HTTP Cookie File&#10;.youtube.com	TRUE	/	TRUE	1800000000	COOKIE_NAME	cookie_value"></textarea>
+                                                            <div class="mt-2">
+                                                                <button type="button" class="btn btn-sm btn-secondary save-cookies-btn" data-site="youtube"><i class="bi bi-save"></i> Save YouTube Cookies</button>
+                                                                <button type="button" class="btn btn-sm btn-danger clear-cookies-btn" data-site="youtube"><i class="bi bi-trash"></i> Clear</button>
+                                                            </div>
+                                                        </div>
+                                                        <div class="col-md-6">
+                                                            <label for="cookiesPaste-patreon" class="form-label">Patreon Cookies</label>
+                                                            <textarea class="form-control" id="cookiesPaste-patreon" rows="6" spellcheck="false" placeholder="# Netscape HTTP Cookie File&#10;.patreon.com	TRUE	/	TRUE	1800000000	session_id	cookie_value"></textarea>
+                                                            <div class="mt-2">
+                                                                <button type="button" class="btn btn-sm btn-secondary save-cookies-btn" data-site="patreon"><i class="bi bi-save"></i> Save Patreon Cookies</button>
+                                                                <button type="button" class="btn btn-sm btn-danger clear-cookies-btn" data-site="patreon"><i class="bi bi-trash"></i> Clear</button>
+                                                            </div>
+                                                        </div>
                                                     </div>
+                                                    <small class="text-muted">Paste the contents of a cookies file. Each box only saves its own site's cookies, so a full export works in either.</small>
                                                 </div>
                                                 <div class="col-12">
                                                     <label class="form-label">Or Sync Automatically With The Browser Extension</label>
