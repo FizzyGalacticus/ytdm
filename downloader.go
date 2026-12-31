@@ -528,6 +528,11 @@ func (d *Downloader) buildFormatString(quality, format string) string {
 	}
 
 	general := "bestvideo" + height + "+bestaudio/best"
+	if height != "" {
+		// Patreon's own videos only come with picture and sound combined, which bestvideo
+		// doesn't match. The last resort is for videos with nothing this small.
+		general = "bestvideo" + height + "+bestaudio/best" + height + "/best"
+	}
 	if !strings.EqualFold(format, "mp4") {
 		return general
 	}

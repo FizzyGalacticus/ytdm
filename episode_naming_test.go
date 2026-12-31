@@ -284,7 +284,7 @@ func TestGenerateNFOFileIsNamedAfterTheVideoNotTheInfoJSON(t *testing.T) {
 func TestBuildFormatStringPrefersH264AndAACForMP4(t *testing.T) {
 	d := NewDownloader(DefaultConfig())
 
-	if got, want := d.buildFormatString("720", "mp4"), "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=720][vcodec^=avc1]+bestaudio/bestvideo[height<=720]+bestaudio/best"; got != want {
+	if got, want := d.buildFormatString("720", "mp4"), "bestvideo[height<=720][vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[height<=720][vcodec^=avc1]+bestaudio/bestvideo[height<=720]+bestaudio/best[height<=720]/best"; got != want {
 		t.Errorf("mp4 720 = %q\nwant %q", got, want)
 	}
 	if got, want := d.buildFormatString("best", "MP4"), "bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/bestvideo[vcodec^=avc1]+bestaudio/bestvideo+bestaudio/best"; got != want {
@@ -295,7 +295,7 @@ func TestBuildFormatStringPrefersH264AndAACForMP4(t *testing.T) {
 		t.Errorf("default format = %q, want the H.264 preference", got)
 	}
 	for _, format := range []string{"webm", "mkv"} {
-		if got := d.buildFormatString("720", format); got != "bestvideo[height<=720]+bestaudio/best" {
+		if got := d.buildFormatString("720", format); got != "bestvideo[height<=720]+bestaudio/best[height<=720]/best" {
 			t.Errorf("%s = %q, want the unrestricted selector", format, got)
 		}
 	}
